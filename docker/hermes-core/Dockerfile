@@ -14,7 +14,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HERMES_WRITE_SAFE_ROOT=/opt/data \
     HERMES_RUNTIME_DIR=/opt/hermes/tools \
     HERMES_PYTHON=/opt/hermes/.venv/bin/python \
-    PYTHONPATH="/opt/xmuse/pydeps" \
+    PYTHONPATH="/opt/hermes:/opt/xmuse/pydeps" \
+    XDG_RUNTIME_DIR="/tmp/hermes-runtime" \
     PATH="/opt/hermes/.venv/bin:${PATH}"
 
 RUN apt-get update && \
@@ -40,10 +41,13 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
     /usr/local/bin/python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps \
       "psycopg[binary]==3.3.11" \
       "patchright==${PATCHRIGHT_VERSION}" && \
-    /opt/hermes/.venv/bin/python -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright" && \
+    /opt/hermes/.venv/bin/python -P -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright" && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
+    mkdir -p "$XDG_RUNTIME_DIR" && \
+    chown xmuse:xmuse "$XDG_RUNTIME_DIR" && \
+    chmod 0700 "$XDG_RUNTIME_DIR" && \
     mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser /opt/hermes/plugins/xmuse-proxy-concord && \
     chown -R xmuse:xmuse /opt/data
 

@@ -188,11 +188,26 @@ def default_cell_endpoints() -> dict[str, dict[str, str]]:
         host = os.environ.get(f"XMUSE_CHROME_0{idx}_HOST", f"xmuse-chrome-0{idx}").strip()
         api_port = os.environ.get(f"XMUSE_CHROME_0{idx}_API_PORT", "3000").strip()
         cdp_port = os.environ.get(f"XMUSE_CHROME_0{idx}_CDP_PORT", "9223").strip()
+        cdp_url = os.environ.get(f"XMUSE_CHROME_0{idx}_CDP_URL", "").strip()
         endpoints[cell_id] = {
             "api_url": f"http://{host}:{api_port}",
-            "cdp_url": f"http://{host}:{cdp_port}",
+            "cdp_url": cdp_url or f"ws://{host}:{api_port}/",
+            "devtools_http_url": f"http://{host}:{cdp_port}",
         }
     return endpoints
+
+
+def devtools_http_url_from_cdp(cdp_url: str) -> str:
+    """Older cell definitions only supplied a CDP endpoint."""
+    parts = urllib.parse.urlsplit(cdp_url)
+    if parts.scheme in ("http", "https"):
+        return cdp_url
+    host = parts.hostname
+    if parts.scheme not in ("ws", "wss") or not host:
+        raise NavigationFailedError("Invalid Steel CDP endpoint.")
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:9223"
 
 
 class ArbiterState:
@@ -222,7 +237,8 @@ class ArbiterState:
         self._state_file = state_file
         self._clock = clock or time.monotonic
         self._wall_clock = time.time
-        self._endpoints = cell_endpoints or default_cell_endpoints()
+        self._endpoints = default_cell_endpoints()
+        self._endpoints.update(cell_endpoints or {})
         self._lock = threading.RLock()
         self._cells: dict[str, CellLease] = {}
         self._high_water_epochs: dict[str, int] = {}
@@ -314,7 +330,9 @@ class ArbiterState:
             self._persist_locked()
 
     def _endpoint_for(self, cell_id: str) -> dict[str, str]:
-        return self._endpoints.get(cell_id, {"api_url": f"http://xmuse-{cell_id}:3000", "cdp_url": f"http://xmuse-{cell_id}:9223"})
+        if cell_id not in self._cells:
+            raise CellNotFoundError(f"Browser cell {cell_id!r} is not active.")
+        return self._endpoints[cell_id]
 
     def _format_cell(self, cell: CellLease) -> dict[str, Any]:
         ep = self._endpoint_for(cell.cell_id)
@@ -343,9 +361,12 @@ class ArbiterState:
 
     def get_upstream_api_url(self, cell_id: str) -> str:
         with self._lock:
-            if cell_id not in self._cells:
-                raise CellNotFoundError(f"Browser cell {cell_id!r} is not active.")
             return self._endpoint_for(cell_id)["api_url"]
+
+    def get_upstream_devtools_http_url(self, cell_id: str) -> str:
+        with self._lock:
+            endpoint = self._endpoint_for(cell_id)
+            return endpoint.get("devtools_http_url") or devtools_http_url_from_cdp(endpoint["cdp_url"])
 
     def open_cell(
         self,

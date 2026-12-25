@@ -14,7 +14,9 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -327,6 +329,40 @@ def test_vault_blind_fill_username_password_otp_zero_plaintext_and_origin_guard(
     )
     assert scrubbed is not None
     assert test_user not in scrubbed and test_pass not in scrubbed
+
+
+@pytest.mark.parametrize("failure", ["connect", "new_page"])
+def test_patchright_failed_setup_releases_worker_for_retry(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    first = MagicMock()
+    retry = MagicMock()
+    api = SimpleNamespace(sync_playwright=MagicMock(side_effect=[first, retry]))
+    monkeypatch.setitem(sys.modules, "patchright.sync_api", api)
+
+    connect = first.__enter__.return_value.chromium.connect_over_cdp
+    browser = connect.return_value
+    if failure == "connect":
+        connect.side_effect = RuntimeError("connect failed")
+    else:
+        context = MagicMock(pages=[])
+        context.new_page.side_effect = RuntimeError("new_page failed")
+        browser.contexts = [context]
+        browser.close.side_effect = RuntimeError("already disconnected")
+    page = SimpleNamespace(url="https://example.org/retry")
+    retry_browser = retry.__enter__.return_value.chromium.connect_over_cdp.return_value
+    retry_browser.contexts = [SimpleNamespace(pages=[page])]
+
+    driver = browser_pkg.PatchrightCellDriver("ws://steel:3000/")
+    try:
+        with pytest.raises(RuntimeError, match=f"{failure} failed"):
+            driver.current_url()
+        first.__exit__.assert_called_once_with(None, None, None)
+        if failure == "new_page":
+            browser.close.assert_called_once_with()
+        assert driver.current_url() == page.url
+    finally:
+        driver.close()
+    retry_browser.close.assert_called_once_with()
+    retry.__exit__.assert_called_once_with(None, None, None)
 
 
 def test_patchright_driver_main_frame_mask_failure_fails_closed_on_screenshot(running_arbiter) -> None:

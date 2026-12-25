@@ -12,8 +12,10 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -70,6 +72,30 @@ def _http_json(
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def test_cell_uses_steel_websocket_and_separate_devtools_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XMUSE_CHROME_01_CDP_URL", "wss://steel.example.invalid/cdp")
+    monkeypatch.setenv("XMUSE_CHROME_01_CDP_PORT", "9333")
+    monkeypatch.setenv("XMUSE_CHROME_02_API_PORT", "3001")
+    monkeypatch.setenv("XMUSE_CHROME_02_CDP_URL", "")
+    state = ArbiterState()
+    assert state.open_cell(cell_id="cell-01")["cdp_url"] == "wss://steel.example.invalid/cdp"
+    assert state.get_upstream_devtools_http_url("cell-01") == "http://xmuse-chrome-01:9333"
+    assert state.open_cell(cell_id="cell-02")["cdp_url"] == "ws://xmuse-chrome-02:3001/"
+    assert state.get_upstream_api_url("cell-02") == "http://xmuse-chrome-02:3001"
+    assert state.get_upstream_devtools_http_url("cell-02") == "http://xmuse-chrome-02:9223"
+
+
+def test_partial_cell_endpoints_keep_legacy_http_and_supply_missing_steel_cells() -> None:
+    legacy = "http://127.0.0.1:9333"
+    state = ArbiterState(cell_endpoints={"cell-01": {"api_url": legacy, "cdp_url": legacy}})
+    state.open_cell(cell_id="cell-01")
+    assert state.get_upstream_devtools_http_url("cell-01") == legacy
+    assert state.open_cell(cell_id="cell-05")["cdp_url"] == "ws://xmuse-chrome-05:3000/"
+    assert state.get_upstream_devtools_http_url("cell-05") == "http://xmuse-chrome-05:9223"
+    with pytest.raises(lease_mod.CellNotFoundError):
+        state.get_upstream_devtools_http_url("cell-04")
 
 
 def test_five_window_hard_cap_returns_429_and_lists_active_cells(tmp_path: Path) -> None:
@@ -338,6 +364,92 @@ def test_live_view_proxy_forces_interactive_false_in_watch_only_and_web_proxies_
         arbiter_srv.server_close()
         steel_srv.shutdown()
         steel_srv.server_close()
+
+
+@pytest.fixture
+def steel_requests(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str | None]]:
+    requests = []
+    urlopen = urllib.request.urlopen
+
+    def capture(url: str | urllib.request.Request, *, timeout: float) -> Any:
+        req = urllib.request.Request(url) if isinstance(url, str) else url
+        if req.get_method() == "POST":
+            return urlopen(req, timeout=timeout)  # Real loopback POST to the arbiter.
+        requests.append((req.get_method(), req.full_url, req.get_header("Host")))
+        if req.full_url == "http://offline:3000/v1/health":
+            raise urllib.error.URLError("health unavailable")
+        return nullcontext(SimpleNamespace(status=200))
+
+    monkeypatch.setattr(urllib.request, "urlopen", capture)
+    return requests
+
+
+def test_open_cell_uses_configured_devtools_port_and_local_host_header(steel_requests) -> None:
+    state = ArbiterState(
+        cell_endpoints={
+            "cell-01": {
+                "api_url": "http://steel:3000",
+                "cdp_url": "ws://steel:3000/",
+                "devtools_http_url": "http://steel:9333/",
+            },
+        }
+    )
+    srv = create_arbiter_server(host="127.0.0.1", port=0, state=state, require_cell_probe=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        status, cell = _http_json(
+            f"http://127.0.0.1:{srv.server_port}/cells",
+            method="POST",
+            body={"cell_id": "cell-01", "url": "https://example.org/a b"},
+        )
+        assert status == 201
+        assert cell["cdp_url"] == "ws://steel:3000/"
+        assert steel_requests == [
+            ("GET", "http://steel:3000/v1/health", None),
+            ("PUT", "http://steel:9333/json/new?https://example.org/a%20b", "localhost:9333"),
+        ]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
+def test_failed_health_probe_never_sends_http_to_websocket(steel_requests, scheme: str) -> None:
+    with pytest.raises(lease_mod.CellUnavailableError):
+        arbiter_server_mod.probe_steel_cell_ready("http://offline:3000", f"{scheme}://steel:3000/")
+    assert steel_requests == [("GET", "http://offline:3000/v1/health", None)]
+
+
+def test_http_probe_fallback_uses_devtools_host_header(steel_requests) -> None:
+    arbiter_server_mod.probe_steel_cell_ready("http://offline:3000", "https://steel:9443/")
+    assert steel_requests == [
+        ("GET", "http://offline:3000/v1/health", None),
+        ("GET", "https://steel:9443/json/version", "localhost:9443"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cdp", "base", "host"),
+    [
+        ("wss://steel:3000/session", "http://steel:9223", "localhost:9223"),
+        ("ws://[::1]:3000/", "http://[::1]:9223", None),
+        ("http://127.0.0.1:9229", "http://127.0.0.1:9229", None),
+        ("https://localhost:9443/", "https://localhost:9443", None),
+        ("http://steel", "http://steel", "localhost:80"),
+        ("https://steel", "https://steel", "localhost:443"),
+    ],
+)
+def test_navigation_derives_http_endpoint_and_preserves_literal_hosts(
+    steel_requests, cdp: str, base: str, host: str | None
+) -> None:
+    arbiter_server_mod.navigate_steel_cell_cdp(cdp, "https://example.org/")
+    assert steel_requests == [("PUT", f"{base}/json/new?https://example.org/", host)]
+
+
+def test_navigation_rejects_unsupported_cdp_scheme_before_sending(steel_requests) -> None:
+    with pytest.raises(lease_mod.NavigationFailedError):
+        arbiter_server_mod.navigate_steel_cell_cdp("invalid://steel:3000/", "https://example.org/")
+    assert steel_requests == []
 
 
 def test_open_cell_fails_closed_503_when_probe_enabled_and_container_unreachable(tmp_path: Path) -> None:

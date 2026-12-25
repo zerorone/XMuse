@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import Any, Callable, Protocol, TypeVar
 
 from .redaction import SENSITIVE_MASK_CSS, SENSITIVE_MASK_STYLE_ID
@@ -70,12 +71,26 @@ class PatchrightCellDriver:
             ) from exc
         self._pw_cm = sync_playwright()
         self._pw = self._pw_cm.__enter__()
-        self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
-        contexts = self._browser.contexts
-        context = contexts[0] if contexts else self._browser.new_context()
-        pages = context.pages
-        self._page = pages[0] if pages else context.new_page()
-        return self._page
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
+            contexts = self._browser.contexts
+            context = contexts[0] if contexts else self._browser.new_context()
+            pages = context.pages
+            self._page = pages[0] if pages else context.new_page()
+            return self._page
+        except BaseException:
+            # Exit the sync context on its worker before the next connection attempt.
+            self._release_page_locked()
+            raise
+
+    def _release_page_locked(self) -> None:
+        if self._browser is not None:
+            with suppress(Exception):
+                self._browser.close()
+        if self._pw_cm is not None:
+            with suppress(Exception):
+                self._pw_cm.__exit__(None, None, None)
+        self._page = self._browser = self._pw = self._pw_cm = None
 
     def _ensure_page(self) -> Any:
         return self._run_on_worker(self._ensure_page_locked)
@@ -224,29 +239,13 @@ class PatchrightCellDriver:
         return self._run_on_worker(_op)
 
     def close(self) -> None:
-        def _op() -> None:
-            try:
-                if self._browser is not None:
-                    self._browser.close()
-            except Exception:
-                pass
-            try:
-                if self._pw_cm is not None:
-                    self._pw_cm.__exit__(None, None, None)
-            except Exception:
-                pass
-            self._page = None
-            self._browser = None
-            self._pw = None
-            self._pw_cm = None
-
         with self._close_lock:
             if self._closed:
                 return
             self._closed = True
             executor = self._executor
             self._executor = None
-            fut = executor.submit(_op) if executor is not None else None
+            fut = executor.submit(self._release_page_locked) if executor is not None else None
 
         try:
             if fut is not None:

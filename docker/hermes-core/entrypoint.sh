@@ -105,4 +105,10 @@ elif [ -z "${QQ_APP_ID:-}" ] && [ -n "${QQ_CLIENT_SECRET:-}" ]; then
   echo "[xmuse-core] INFO: QQ_CLIENT_SECRET is set without QQ_APP_ID; qqbot will stay idle." >&2
 fi
 
+# Keep the private control socket off the virtiofs data mount.
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/hermes-runtime}"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 0700 "$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR
+
 exec "$@"

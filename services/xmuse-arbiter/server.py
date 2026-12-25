@@ -21,6 +21,7 @@ from __future__ import annotations
 import hmac
 import http.client
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -62,12 +63,30 @@ _ABS_CAST_WS_RE = re.compile(r"""wss?://[^"'`\s<>]+/v1/sessions/cast""")
 _REL_CAST_PATH_RE = re.compile(r"""(?<!/live)/v1/sessions/cast""")
 
 
+def _devtools_request(url: str, *, method: str = "GET") -> urllib.request.Request:
+    req = urllib.request.Request(url, method=method)
+    parts = urllib.parse.urlsplit(url)
+    if parts.hostname and parts.hostname != "localhost":
+        try:
+            ipaddress.ip_address(parts.hostname)
+        except ValueError:
+            # Chromium accepts only localhost or a literal IP in the DevTools Host header.
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            req.add_header("Host", f"localhost:{port}")
+    return req
+
+
 def probe_steel_cell_ready(api_url: str, cdp_url: str, *, timeout_s: float = 2.0) -> None:
     """Verify the target Steel Browser container is reachable before allocating a lease."""
+    health_url = f"{api_url.rstrip('/')}/v1/health"
+    probes = [health_url]
+    if cdp_url.startswith(("http://", "https://")):
+        probes.append(f"{cdp_url.rstrip('/')}/json/version")
     last_err: Exception | None = None
-    for probe_url in (f"{api_url.rstrip('/')}/v1/health", f"{cdp_url.rstrip('/')}/json/version"):
+    for url in probes:
         try:
-            with urllib.request.urlopen(probe_url, timeout=timeout_s) as resp:
+            req = url if url == health_url else _devtools_request(url)
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                 if 200 <= resp.status < 400:
                     return
         except Exception as exc:
@@ -79,13 +98,16 @@ def probe_steel_cell_ready(api_url: str, cdp_url: str, *, timeout_s: float = 2.0
     )
 
 
-def navigate_steel_cell_cdp(cdp_url: str, target_url: str, *, timeout_s: float = 3.0) -> None:
+def navigate_steel_cell_cdp(
+    cdp_url: str, target_url: str, *, devtools_http_url: str | None = None, timeout_s: float = 3.0
+) -> None:
     """Initial navigation for Web-initiated opens via Chrome DevTools `/json/new`."""
     if not target_url or target_url == "about:blank":
         return
     encoded = urllib.parse.quote(target_url, safe=":/?&=%#+-_.~")
-    req = urllib.request.Request(f"{cdp_url.rstrip('/')}/json/new?{encoded}", method="PUT")
     try:
+        base = devtools_http_url or _lease_mod.devtools_http_url_from_cdp(cdp_url)
+        req = _devtools_request(f"{base.rstrip('/')}/json/new?{encoded}", method="PUT")
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             if resp.status >= 400:
                 raise NavigationFailedError(
@@ -433,7 +455,11 @@ def create_arbiter_server(
                         try:
                             probe_fn(api_url, cdp_url)
                             if payload.get("navigate") is not False and cell.get("url") and cell["url"] != "about:blank":
-                                navigate_steel_cell_cdp(cdp_url, str(cell["url"]))
+                                navigate_steel_cell_cdp(
+                                    cdp_url,
+                                    str(cell["url"]),
+                                    devtools_http_url=arbiter.get_upstream_devtools_http_url(cid),
+                                )
                         except ArbiterError:
                             if cell.get("created") is True:
                                 try:

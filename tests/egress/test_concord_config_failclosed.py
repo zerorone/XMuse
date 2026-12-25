@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -32,6 +33,7 @@ def _load_module(name: str, path: Path) -> Any:
 
 
 render_mod = _load_module("xmuse_concord_render_config", RENDER_PATH)
+control_mod = _load_module("xmuse_concord_control", RENDER_PATH.with_name("control.py"))
 arbiter_lease = _load_module("xmuse_arbiter_lease_t07", ARBITER_LEASE_PATH)
 
 
@@ -301,6 +303,94 @@ def test_validate_with_concord_binary_handles_success_and_preflight_failure(tmp_
 
     with pytest.raises(RuntimeError, match="invalid proxy field.*reason=parse.*path=/proxies/0"):
         render_mod.validate_with_concord_binary(rendered["recipe_path"], concord_bin=str(fail_bin))
+
+
+@pytest.fixture
+def controller() -> Mock:
+    client = Mock(spec=control_mod.ConcordRestClient)
+    client.get_proxies.return_value = {
+        f"egress-slot-{i:02d}": {"now": "REJECT"} for i in range(1, 11)
+    }
+    client.get_connections.return_value = []
+    return client
+
+
+@pytest.fixture
+def subscription(tmp_path: Path) -> str:
+    node = {"name": "Node-A", "type": "http", "server": "198.51.100.10", "port": 8080}
+    raw = render_mod.dump_yaml({"proxies": [node]})
+    (tmp_path / "subscription.yaml").write_text(raw, encoding="utf-8")
+    return raw
+
+
+def test_returning_node_cannot_revive_a_dropped_slot_from_selected_bin(
+    tmp_path: Path, controller: Mock, subscription: str
+) -> None:
+    state = tmp_path / "slots.json"
+    state.write_text(json.dumps({"selected_slots": {"1": "Node-A"}}), encoding="utf-8")
+    manager = control_mod.ConcordGatewayManager(data_dir=tmp_path, controller=controller, validate_fn=lambda _: {})
+    removed = manager.apply_subscription("proxies: []")
+    assert removed["dropped_to_reject_slots"] == [1]
+    assert json.loads(state.read_text(encoding="utf-8"))["selected_slots"] == {}
+    controller.select_proxy.assert_not_called()
+
+    # Concord restores the stale cached selection when the name becomes available again.
+    controller.get_proxies.return_value["egress-slot-01"]["now"] = "Node-A"
+    restored = manager.apply_subscription(subscription)
+    assert restored["nodes"] == ["Node-A"]
+    assert restored["dropped_to_reject_slots"] == []
+    controller.select_proxy.assert_called_once_with("egress-slot-01", "REJECT")
+
+
+@pytest.mark.parametrize("failed_operation", ["get_proxies", "select_proxy"])
+def test_reconciliation_failure_still_closes_dropped_connections(
+    tmp_path: Path, controller: Mock, failed_operation: str
+) -> None:
+    state = tmp_path / "slots.json"
+    state.write_text(json.dumps({"selected_slots": {"1": "Node-A"}}), encoding="utf-8")
+    controller.get_proxies.return_value["egress-slot-01"]["now"] = "Node-A"
+    controller.get_connections.return_value = [{"id": "old", "chains": ["egress-slot-01"]}]
+    getattr(controller, failed_operation).side_effect = control_mod.ConcordUpstreamError("controller failed")
+    manager = control_mod.ConcordGatewayManager(data_dir=tmp_path, controller=controller, validate_fn=lambda _: {})
+    with pytest.raises(control_mod.ConcordUpstreamError) as error:
+        manager.apply_subscription("proxies: []")
+    assert json.loads(state.read_text(encoding="utf-8"))["selected_slots"] == {}
+    assert error.value.details["applied"] is True
+    assert error.value.details["dropped_to_reject_slots"] == [1]
+    (failure,) = error.value.details["cleanup_errors"]
+    assert failure["operation"] == failed_operation
+    assert failure["error"] == "controller failed"
+    assert controller.method_calls[-2:] == [call.get_connections(), call.close_connection("old")]
+    if failed_operation == "select_proxy":
+        assert failure["slot"] == 1
+        controller.select_proxy.assert_called_once_with("egress-slot-01", "REJECT")
+
+
+@pytest.mark.usefixtures("subscription")
+def test_startup_reconciles_persisted_slots_before_serving_and_stops_on_failure(
+    tmp_path: Path, controller: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "slots.json").write_text(json.dumps({"selected_slots": {"10": "Node-A"}}), encoding="utf-8")
+    controller.get_proxies.return_value["egress-slot-01"]["now"] = "Node-A"
+    controller.select_proxy.side_effect = [control_mod.ConcordUpstreamError("stale selection"), None]
+    proc = Mock()
+    proc.poll.return_value = None
+    monkeypatch.setenv("CONCORD_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(control_mod, "ensure_rpc_secret", lambda: "")
+    monkeypatch.setattr(control_mod, "ConcordRestClient", Mock(return_value=controller))
+    monkeypatch.setattr(control_mod.subprocess, "Popen", Mock(return_value=proc))
+    monkeypatch.setattr(render_mod, "validate_with_concord_binary", Mock(return_value={}))
+    monkeypatch.setattr(control_mod, "create_control_server", lambda **kw: pytest.fail("premature startup"))
+
+    with pytest.raises(control_mod.ConcordUpstreamError):
+        control_mod.main()
+    assert controller.method_calls == [
+        call.version(),
+        call.get_proxies(),
+        call.select_proxy("egress-slot-01", "REJECT"),
+        call.select_proxy("egress-slot-10", "Node-A"),
+    ]
+    proc.terminate.assert_called_once_with()
 
 
 def test_compose_steel_chrome_args_isolation_and_arbiter_default_egress_slots(

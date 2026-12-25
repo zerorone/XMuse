@@ -42,7 +42,7 @@ services:
       xmuse-postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      GBRAIN_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}?sslmode=disable
       GBRAIN_HOME: /data/gbrain
       XMUSE_WRITER_TOKEN_PATH: /data/gbrain-writer-token/writer.token
       XMUSE_READER_TOKEN_PATH: /data/gbrain-reader-token/reader.token
@@ -72,7 +72,7 @@ services:
         condition: service_healthy
     command: ["bun", "/opt/xmuse/maintenance.mjs"]
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      GBRAIN_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}?sslmode=disable
       GBRAIN_HOME: /data/gbrain
       XMUSE_GBRAIN_STATUS_DIR: /data/gbrain-status
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -164,6 +164,11 @@ services:
       XMUSE_ARBITER_TOKEN: ${XMUSE_ARBITER_TOKEN:-}
       XMUSE_ARBITER_TOKEN_FILE: /run/xmuse-arbiter-token/arbiter.token
       XMUSE_ARBITER_STATE_FILE: /data/arbiter/leases.json
+      XMUSE_CHROME_01_CDP_URL: ${XMUSE_CHROME_01_CDP_URL:-}
+      XMUSE_CHROME_02_CDP_URL: ${XMUSE_CHROME_02_CDP_URL:-}
+      XMUSE_CHROME_03_CDP_URL: ${XMUSE_CHROME_03_CDP_URL:-}
+      XMUSE_CHROME_04_CDP_URL: ${XMUSE_CHROME_04_CDP_URL:-}
+      XMUSE_CHROME_05_CDP_URL: ${XMUSE_CHROME_05_CDP_URL:-}
       XMUSE_CHROME_01_PROXY_URL: ${XMUSE_CHROME_01_PROXY_URL:-}
       XMUSE_CHROME_02_PROXY_URL: ${XMUSE_CHROME_02_PROXY_URL:-}
       XMUSE_CHROME_03_PROXY_URL: ${XMUSE_CHROME_03_PROXY_URL:-}
@@ -361,6 +366,7 @@ services:
       - "127.0.0.1:${XMUSE_WEB_PORT:-8080}:8080"
     networks:
       - xmuse-internal
+      - xmuse-egress
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
       interval: 15s

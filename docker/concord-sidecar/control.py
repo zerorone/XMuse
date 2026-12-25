@@ -398,6 +398,36 @@ class ConcordGatewayManager:
             self._save_state_locked()
             return Path(rendered["recipe_path"])
 
+    def reconcile_live_slots(self) -> None:
+        with self._lock:
+            errors = self._reconcile_live_slots_locked()
+        if errors:
+            raise ConcordUpstreamError(
+                "Failed to reconcile Concord slots with slots.json",
+                details={"cleanup_errors": errors},
+            )
+
+    def _reconcile_live_slots_locked(self) -> list[dict[str, Any]]:
+        # selected.bin can restore a previously dropped node when its name reappears.
+        try:
+            live = self.controller.get_proxies()
+        except ConcordControlError as exc:
+            return [{"operation": "get_proxies", "error": str(exc)}]
+
+        errors: list[dict[str, Any]] = []
+        for slot in range(1, MAX_EGRESS_SLOTS + 1):
+            group_name = render_mod.slot_group_name(slot)
+            group = live.get(group_name)
+            now = group.get("now") if isinstance(group, dict) else None
+            desired = self._selected_slots.get(slot, "REJECT")
+            if now == desired:
+                continue
+            try:
+                self.controller.select_proxy(group_name, desired)
+            except ConcordControlError as exc:
+                errors.append({"slot": slot, "operation": "select_proxy", "error": str(exc)})
+        return errors
+
     def _read_live_proxies(self) -> tuple[bool, dict[str, Any]]:
         try:
             return True, self.controller.get_proxies()
@@ -693,20 +723,19 @@ class ConcordGatewayManager:
                 }
                 self._save_state_locked()
 
-                # Immediately close stale connections on any slot whose chosen node disappeared.
-                # Never silently swallow failures: stale connections could keep using deleted nodes.
-                cleanup_errors: list[dict[str, Any]] = []
+                # Block new connections before closing stale ones on the dropped slots.
+                cleanup_errors = self._reconcile_live_slots_locked()
                 for slot in sorted_dropped:
                     try:
                         self.close_slot_connections(slot)
                     except ConcordControlError as exc:
-                        cleanup_errors.append({"slot": slot, "error": str(exc)})
+                        cleanup_errors.append({"slot": slot, "operation": "close_connections", "error": str(exc)})
 
                 if cleanup_errors:
-                    failed_slots = ", ".join(str(item["slot"]) for item in cleanup_errors)
+                    failed_slots = ", ".join(str(item.get("slot", "all")) for item in cleanup_errors)
                     raise ConcordUpstreamError(
-                        "New subscription is active, but stale connection cleanup failed for "
-                        f"REJECT-fallback slot(s): {failed_slots}",
+                        "New subscription is active, but reconciliation or stale connection cleanup "
+                        f"failed for slot(s): {failed_slots}",
                         details={
                             "applied": True,
                             "dropped_to_reject_slots": sorted_dropped,
@@ -980,6 +1009,7 @@ def main() -> int:
     proc = subprocess.Popen([concord_bin, "run", "-c", str(recipe_path), "-d", str(data_dir)])
     try:
         _wait_for_controller(ctrl_client, proc)
+        manager.reconcile_live_slots()
     except Exception:
         proc.terminate()
         try:

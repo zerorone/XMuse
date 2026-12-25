@@ -172,6 +172,63 @@ def test_real_repository_passes() -> None:
     assert verifier.verify_repo(REPO_ROOT) == []
 
 
+@pytest.fixture
+def compose_services(monkeypatch: pytest.MonkeyPatch) -> dict:
+    monkeypatch.setenv("POSTGRES_USER", "tester")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "placeholder")
+    monkeypatch.setenv("POSTGRES_DB", "shared")
+    monkeypatch.setenv("XMUSE_WEB_PORT", "18090")
+    monkeypatch.setenv("XMUSE_CHROME_01_CDP_URL", "ws://steel:3000/")
+    compose, error = verifier._load_compose_json(REPO_ROOT / "deploy" / "docker-compose.yml")
+    assert compose is not None, error
+    return compose["services"]
+
+
+def test_gbrain_and_maintenance_explicitly_target_shared_postgres(compose_services: dict) -> None:
+    postgres = compose_services["xmuse-postgres"]["environment"]
+    expected = (
+        f"postgresql://{postgres['POSTGRES_USER']}:{postgres['POSTGRES_PASSWORD']}"
+        f"@xmuse-postgres:5432/{postgres['POSTGRES_DB']}?sslmode=disable"
+    )
+    for name in ("xmuse-gbrain", "xmuse-gbrain-maintenance"):
+        env = compose_services[name]["environment"]
+        assert env["GBRAIN_DATABASE_URL"] == expected
+        assert "DATABASE_URL" not in env
+
+
+def test_web_publishes_loopback_port_and_isolated_services_stay_internal(compose_services: dict) -> None:
+    web = compose_services["xmuse-web"]
+    assert set(web["networks"]) == {"xmuse-internal", "xmuse-egress"}
+    (port,) = web["ports"]
+    assert (port["host_ip"], str(port["published"]), port["target"]) == ("127.0.0.1", "18090", 8080)
+    cells = [f"xmuse-chrome-0{i}" for i in range(1, 6)]
+    for name in ("xmuse-postgres", "xmuse-arbiter", *cells):
+        assert set(compose_services[name]["networks"]) == {"xmuse-internal"}
+        assert not compose_services[name].get("ports")
+
+
+def test_arbiter_receives_cell_cdp_override(compose_services: dict) -> None:
+    env = compose_services["xmuse-arbiter"]["environment"]
+    assert env["XMUSE_CHROME_01_CDP_URL"] == "ws://steel:3000/"
+
+
+def test_hermes_entrypoint_creates_and_repairs_private_runtime_dir(tmp_path: Path) -> None:
+    runtime = tmp_path / "runtime"
+    env = {
+        "HERMES_HOME": str(tmp_path / "data"),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "API_SERVER_KEY": "unused",
+    }
+    command = ["sh", str(REPO_ROOT / "docker" / "hermes-core" / "entrypoint.sh"), "printenv", "XDG_RUNTIME_DIR"]
+    for attempt in range(2):
+        if attempt:
+            runtime.chmod(0o755)
+        output = subprocess.check_output(command, env=env, text=True)
+        assert output.strip() == str(runtime)
+        assert runtime.is_dir()
+        assert runtime.stat().st_mode & 0o777 == 0o700
+
+
 def test_valid_repo_passes(tmp_path: Path) -> None:
     repo = _make_valid_repo(tmp_path)
     assert verifier.verify_repo(repo) == []
