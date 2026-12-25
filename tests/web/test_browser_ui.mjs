@@ -131,3 +131,77 @@ test("createBrowserController keeps live iframe unloaded while closed and blocks
   ctrl.setOpen(false);
   assert.equal(liveFrame.src, "about:blank");
 });
+
+test("createBrowserController assigns liveFrame.src on open and closeBrowserCell passes force=1", async () => {
+  const { createBrowserController } = await import("../../web/src/features/browser/browser.js");
+  const fakeClassList = () => {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
+      contains: (c) => set.has(c),
+    };
+  };
+  const liveFrame = { src: "about:blank" };
+  let closedCellId = "";
+  const fakeClient = {
+    async listBrowserCells() {
+      return {
+        max_concurrent_windows: 5,
+        cells: [{ cell_id: "cell-01", holder: "AGENT", epoch: 1, url: "https://example.com" }],
+      };
+    },
+    async closeBrowserCell(cellId) {
+      closedCellId = cellId;
+      return { closed: true, cell_id: cellId };
+    },
+  };
+  const ctrl = createBrowserController({
+    client: fakeClient,
+    elements: {
+      liveFrame,
+      browserView: { classList: fakeClassList() },
+      chatStage: { classList: fakeClassList() },
+      composerForm: { classList: fakeClassList() },
+      toggleBrowserBtn: { classList: fakeClassList() },
+      emptyStage: { classList: fakeClassList() },
+      frameWrap: { classList: fakeClassList() },
+      watchShield: { classList: fakeClassList() },
+    },
+  });
+
+  ctrl.setOpen(true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(liveFrame.src, /\/api\/browser\/cells\/cell-01\/live/);
+  assert.match(liveFrame.src, /interactive=false/);
+
+  await ctrl.closeSelected();
+  assert.equal(closedCellId, "cell-01");
+
+  // Verify createConsoleClient.closeBrowserCell sends DELETE with ?force=1 for human console closes.
+  const captured = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    captured.push({ url: String(url), method: init.method || "GET" });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { closed: true, cell_id: "cell-01" };
+      },
+      async text() {
+        return JSON.stringify({ closed: true, cell_id: "cell-01" });
+      },
+    };
+  };
+  try {
+    const realClient = createConsoleClient("http://127.0.0.1:8080");
+    await realClient.closeBrowserCell("cell-01");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].method, "DELETE");
+  assert.equal(captured[0].url, "http://127.0.0.1:8080/api/browser/cells/cell-01?force=1");
+});

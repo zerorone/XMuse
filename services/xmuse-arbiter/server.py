@@ -55,6 +55,7 @@ _lease_mod = _load_lease_module()
 ArbiterError = _lease_mod.ArbiterError
 ArbiterState = _lease_mod.ArbiterState
 CellUnavailableError = _lease_mod.CellUnavailableError
+NavigationFailedError = _lease_mod.NavigationFailedError
 
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 _ABS_CAST_WS_RE = re.compile(r"""wss?://[^"'`\s<>]+/v1/sessions/cast""")
@@ -79,16 +80,26 @@ def probe_steel_cell_ready(api_url: str, cdp_url: str, *, timeout_s: float = 2.0
 
 
 def navigate_steel_cell_cdp(cdp_url: str, target_url: str, *, timeout_s: float = 3.0) -> None:
-    """Best-effort initial navigation for Web-initiated opens via Chrome DevTools `/json/new`."""
+    """Initial navigation for Web-initiated opens via Chrome DevTools `/json/new`."""
     if not target_url or target_url == "about:blank":
         return
     encoded = urllib.parse.quote(target_url, safe=":/?&=%#+-_.~")
     req = urllib.request.Request(f"{cdp_url.rstrip('/')}/json/new?{encoded}", method="PUT")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s):
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            if resp.status >= 400:
+                raise NavigationFailedError(
+                    f"Initial CDP navigation to {target_url!r} returned HTTP {resp.status}.",
+                    details={"target_url": target_url, "upstream_status": resp.status},
+                )
             return
-    except Exception:
-        return
+    except NavigationFailedError:
+        raise
+    except Exception as exc:
+        raise NavigationFailedError(
+            f"Initial CDP navigation to {target_url!r} failed: {exc}",
+            details={"target_url": target_url, "navigation_error": str(exc)},
+        ) from exc
 
 
 def ensure_arbiter_token(
@@ -373,11 +384,14 @@ def create_arbiter_server(
                 if len(parts) == 2 and parts[0] == "cells":
                     self._send_json(200, arbiter.get_cell(parts[1]))
                     return
-                if len(parts) >= 3 and parts[0] == "cells" and parts[2] == "live":
+                if len(parts) >= 3 and parts[0] == "cells" and parts[2] in ("live", "live-ws"):
                     cell_id = parts[1]
                     cell = arbiter.get_cell(cell_id)
                     upstream = arbiter.get_upstream_api_url(cell_id)
-                    subpath = "/" + "/".join(parts[3:]) if len(parts) > 3 else ""
+                    if parts[2] == "live-ws":
+                        subpath = "/" + "/".join(parts[3:]) if len(parts) > 3 else "/v1/sessions/cast"
+                    else:
+                        subpath = "/" + "/".join(parts[3:]) if len(parts) > 3 else ""
                     enforced_q = arbiter.enforce_live_query_interactive(cell_id, parsed.query)
                     _proxy_live_view(
                         self,
@@ -418,15 +432,19 @@ def create_arbiter_server(
                         cdp_url = str(cell.get("cdp_url") or "")
                         try:
                             probe_fn(api_url, cdp_url)
+                            if payload.get("navigate") is not False and cell.get("url") and cell["url"] != "about:blank":
+                                navigate_steel_cell_cdp(cdp_url, str(cell["url"]))
                         except ArbiterError:
                             if cell.get("created") is True:
                                 try:
-                                    arbiter.close_cell(cid)
+                                    arbiter.close_cell(
+                                        cid,
+                                        force=False,
+                                        expected_epoch=int(cell["epoch"]),
+                                    )
                                 except ArbiterError:
                                     pass
                             raise
-                        if payload.get("navigate") is not False and cell.get("url") and cell["url"] != "about:blank":
-                            navigate_steel_cell_cdp(cdp_url, str(cell["url"]))
                     self._send_json(HTTPStatus.CREATED, cell)
                     return
 
@@ -515,8 +533,11 @@ def create_arbiter_server(
             path = parsed.path.rstrip("/") or "/"
             parts = [p for p in path.split("/") if p]
             if len(parts) == 2 and parts[0] == "cells":
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_raw = (qs.get("force") or [""])[0].strip().lower()
+                force = force_raw in ("1", "true", "yes")
                 try:
-                    self._send_json(200, arbiter.close_cell(parts[1]))
+                    self._send_json(200, arbiter.close_cell(parts[1], force=force))
                 except ArbiterError as exc:
                     self._send_json(exc.status_code, exc.to_dict())
                 return

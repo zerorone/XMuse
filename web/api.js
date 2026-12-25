@@ -242,7 +242,7 @@ export function createConsoleClient(baseUrl = "") {
       });
     },
     async closeBrowserCell(cellId) {
-      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}`, {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}?force=1`, {
         method: "DELETE",
       });
     },

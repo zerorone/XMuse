@@ -29,6 +29,7 @@ from typing import Any, Callable, Literal
 MAX_CONCURRENT_WINDOWS = 5
 VALID_CELL_IDS: tuple[str, ...] = tuple(f"cell-0{i}" for i in range(1, MAX_CONCURRENT_WINDOWS + 1))
 DEFAULT_VIEWER_GRACE_SECONDS = 30.0
+DEFAULT_VIEWER_HEARTBEAT_TIMEOUT_SECONDS = 45.0
 
 Holder = Literal["AGENT", "HUMAN"]
 
@@ -82,6 +83,11 @@ class ScreenshotBlockedError(ArbiterError):
 class CellUnavailableError(ArbiterError):
     status_code = 503
     error_code = "CELL_UNAVAILABLE"
+
+
+class NavigationFailedError(ArbiterError):
+    status_code = 502
+    error_code = "NAVIGATION_FAILED"
 
 
 @dataclass
@@ -148,6 +154,7 @@ class ArbiterState:
         *,
         max_windows: int = MAX_CONCURRENT_WINDOWS,
         viewer_grace_seconds: float = DEFAULT_VIEWER_GRACE_SECONDS,
+        viewer_heartbeat_timeout_seconds: float | None = None,
         state_file: Path | None = None,
         clock: Callable[[], float] | None = None,
         cell_endpoints: dict[str, dict[str, str]] | None = None,
@@ -157,6 +164,12 @@ class ArbiterState:
         self._max_windows = max_windows
         self._valid_ids = tuple(f"cell-0{i}" for i in range(1, max_windows + 1))
         self._grace_s = max(1.0, float(viewer_grace_seconds))
+        default_hb = max(self._grace_s + 15.0, DEFAULT_VIEWER_HEARTBEAT_TIMEOUT_SECONDS)
+        self._heartbeat_timeout_s = (
+            max(1.0, float(viewer_heartbeat_timeout_seconds))
+            if viewer_heartbeat_timeout_seconds is not None
+            else default_hb
+        )
         self._state_file = state_file
         self._clock = clock or time.monotonic
         self._wall_clock = time.time
@@ -234,7 +247,7 @@ class ArbiterState:
             )
             heartbeat_expired = (
                 cell.viewer_last_seen_at is not None
-                and (now_mono - cell.viewer_last_seen_at) >= self._grace_s
+                and (now_mono - cell.viewer_last_seen_at) >= self._heartbeat_timeout_s
             )
             if disconnect_expired or heartbeat_expired:
                 cell.holder = "AGENT"
@@ -348,11 +361,29 @@ class ArbiterState:
             out["created"] = True
             return out
 
-    def close_cell(self, cell_id: str) -> dict[str, Any]:
+    def close_cell(
+        self,
+        cell_id: str,
+        *,
+        force: bool = False,
+        expected_epoch: int | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            cell = self._cells.pop(cell_id, None)
+            self._reap_disconnected_viewers_locked()
+            cell = self._cells.get(cell_id)
             if cell is None:
                 raise CellNotFoundError(f"Browser cell {cell_id!r} is not active.")
+            if expected_epoch is not None and cell.epoch != int(expected_epoch):
+                raise StaleEpochError(
+                    f"Stale epoch {expected_epoch} for close_cell on {cell_id}; current epoch is {cell.epoch}.",
+                    details={"cell_id": cell_id, "expected_epoch": int(expected_epoch), "current_epoch": cell.epoch},
+                )
+            if cell.holder == "HUMAN" and not force:
+                raise HumanHasControlError(
+                    f"Human currently controls {cell_id} (epoch={cell.epoch}); agent cannot close cell without force.",
+                    details={"cell_id": cell_id, "holder": cell.holder, "epoch": cell.epoch},
+                )
+            self._cells.pop(cell_id, None)
             self._high_water_epochs[cell_id] = max(self._high_water_epochs.get(cell_id, 0), cell.epoch)
             self._persist_locked()
             return {"closed": True, "cell_id": cell_id, "epoch": cell.epoch}
@@ -487,7 +518,10 @@ class ArbiterState:
                 )
             if url is not None:
                 new_url = str(url).strip() or "about:blank"
-                if clear_vault_filled_on_navigation and new_url != cell.url:
+                if (
+                    clear_vault_filled_on_navigation
+                    and urllib.parse.urldefrag(new_url).url != urllib.parse.urldefrag(cell.url).url
+                ):
                     cell.vault_filled_unsubmitted = False
                 cell.url = new_url
             if title is not None:

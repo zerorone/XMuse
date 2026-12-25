@@ -3,8 +3,11 @@ vault_filled_unsubmitted screenshot block, live-view interactive enforcement, an
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
+import socket
 import sys
 import threading
 import urllib.error
@@ -167,12 +170,16 @@ def test_monotonic_epoch_preemption_isolates_cells_and_blocks_stale_actions() ->
     assert resumed["epoch"] == 3
 
     # Viewer disconnect grace timer auto-hands back after 30s with monotonic epoch increment.
+    # Refresh heartbeat first and advance only 31s (< 45s heartbeat timeout) so auto-handback
+    # must come strictly from explicit viewer-disconnect.
     state.takeover("cell-01", viewer_id="owner-web")  # epoch -> 4
+    now[0] += 10.0
+    state.mark_viewer_heartbeat("cell-01")
     state.mark_viewer_disconnected("cell-01")
     now[0] += 29.0
     with pytest.raises(HumanHasControlError):
         state.assert_agent_action("cell-01", epoch=4, action="click")
-    now[0] += 2.0  # 31s elapsed >= 30s grace
+    now[0] += 2.0  # 31s since disconnect (< 45s heartbeat timeout)
     auto_resumed = state.get_cell("cell-01")
     assert auto_resumed["holder"] == "AGENT"
     assert auto_resumed["interactive"] is False
@@ -199,9 +206,11 @@ def test_reopen_keeps_epoch_strictly_monotonic_and_heartbeat_timeout_auto_hands_
     with pytest.raises(StaleEpochError):
         reloaded.assert_agent_action("cell-01", epoch=1, action="click")
 
-    # Heartbeat expiry without explicit viewer-disconnect also auto-hands back after 30s.
+    # Heartbeat expiry without explicit viewer-disconnect also auto-hands back after 45s timeout.
     reloaded.takeover("cell-01", viewer_id="owner")  # epoch -> 5
-    now[0] += 31.0
+    now[0] += 35.0
+    assert reloaded.get_cell("cell-01")["holder"] == "HUMAN"
+    now[0] += 11.0  # 46s elapsed >= 45s heartbeat timeout
     auto = reloaded.get_cell("cell-01")
     assert auto["holder"] == "AGENT"
     assert auto["interactive"] is False
@@ -223,7 +232,13 @@ def test_vault_filled_unsubmitted_blocks_raw_screenshots_until_cleared() -> None
     with pytest.raises(ScreenshotBlockedError):
         state.assert_agent_action("cell-01", epoch=epoch, action="screenshot", is_screenshot=True)
 
-    # Clearing on submit or navigation re-enables screenshots.
+    # Fragment-only (#hash) URL change must NOT clear vault_filled_unsubmitted lock.
+    same_doc = state.update_page_metadata("cell-01", epoch=epoch, url="https://app.example/login#step2")
+    assert same_doc["vault_filled_unsubmitted"] is True
+    with pytest.raises(ScreenshotBlockedError):
+        state.assert_agent_action("cell-01", epoch=epoch, action="screenshot", is_screenshot=True)
+
+    # Clearing on submit or real document navigation re-enables screenshots.
     state.update_page_metadata("cell-01", epoch=epoch, url="https://app.example/dashboard")
     ok = state.assert_agent_action("cell-01", epoch=epoch, action="screenshot", is_screenshot=True)
     assert ok["vault_filled_unsubmitted"] is False
@@ -356,3 +371,276 @@ def test_open_cell_fails_closed_503_when_probe_enabled_and_container_unreachable
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_delete_cell_blocks_agent_during_human_takeover_but_allows_force(tmp_path: Path) -> None:
+    token = "+".join(["xmuse", "force", "4" * 16])
+    state = ArbiterState(state_file=tmp_path / "leases.json")
+    srv = create_arbiter_server(host="127.0.0.1", port=0, state=state, auth_token=token)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        status, opened = _http_json(
+            f"{base}/cells",
+            method="POST",
+            body={"cell_id": "cell-01", "url": "https://example.com"},
+            token=token,
+        )
+        assert status == 201 and opened["cell_id"] == "cell-01"
+
+        status, taken = _http_json(
+            f"{base}/cells/cell-01/takeover",
+            method="POST",
+            body={"viewer_id": "owner-web"},
+            token=token,
+        )
+        assert status == 200 and taken["holder"] == "HUMAN"
+
+        # Agent DELETE without force must be rejected with 409 HumanHasControl.
+        status, err = _http_json(f"{base}/cells/cell-01", method="DELETE", token=token)
+        assert status == 409
+        assert err["error"] == "HumanHasControl"
+        assert state.list_cells()["active_count"] == 1
+
+        # Human Web Console DELETE with ?force=1 closes the cell.
+        status, closed = _http_json(f"{base}/cells/cell-01?force=1", method="DELETE", token=token)
+        assert status == 200
+        assert closed["closed"] is True
+        assert state.list_cells()["active_count"] == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_open_cell_rolls_back_and_returns_502_when_cdp_navigation_fails(tmp_path: Path) -> None:
+    class FailingNavHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            body = b"navigation failed"
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    steel_srv = HTTPServer(("127.0.0.1", 0), FailingNavHandler)
+    steel_port = steel_srv.server_address[1]
+    threading.Thread(target=steel_srv.serve_forever, daemon=True).start()
+
+    token = "+".join(["xmuse", "navfail", "5" * 16])
+    state = ArbiterState(
+        state_file=tmp_path / "leases.json",
+        cell_endpoints={
+            "cell-01": {
+                "api_url": f"http://127.0.0.1:{steel_port}",
+                "cdp_url": f"http://127.0.0.1:{steel_port}",
+            }
+        },
+    )
+    arbiter_srv = create_arbiter_server(
+        host="127.0.0.1",
+        port=0,
+        state=state,
+        auth_token=token,
+        require_cell_probe=True,
+    )
+    arbiter_port = arbiter_srv.server_address[1]
+    threading.Thread(target=arbiter_srv.serve_forever, daemon=True).start()
+    try:
+        status, err = _http_json(
+            f"http://127.0.0.1:{arbiter_port}/cells",
+            method="POST",
+            body={"cell_id": "cell-01", "url": "https://example.com/landing"},
+            token=token,
+        )
+        assert status == 502
+        assert err["error"] == "NAVIGATION_FAILED"
+        # Newly allocated cell must be rolled back on navigation failure.
+        assert state.list_cells()["active_count"] == 0
+    finally:
+        arbiter_srv.shutdown()
+        arbiter_srv.server_close()
+        steel_srv.shutdown()
+        steel_srv.server_close()
+
+
+def test_live_ws_real_loopback_upgrade_handshake_and_bidirectional_relay(tmp_path: Path) -> None:
+    ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    received_req_line: list[str] = []
+    upstream_ready = threading.Event()
+
+    upstream_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    upstream_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    upstream_sock.bind(("127.0.0.1", 0))
+    upstream_port = upstream_sock.getsockname()[1]
+    upstream_sock.listen(1)
+
+    def _run_fake_ws_upstream() -> None:
+        upstream_ready.set()
+        conn, _ = upstream_sock.accept()
+        with conn:
+            req_buf = b""
+            while b"\r\n\r\n" not in req_buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                req_buf += chunk
+            header_text = req_buf.decode("iso-8859-1")
+            lines = header_text.split("\r\n")
+            received_req_line.append(lines[0])
+            ws_key = ""
+            for line in lines[1:]:
+                if line.lower().startswith("sec-websocket-key:"):
+                    ws_key = line.split(":", 1)[1].strip()
+            accept = base64.b64encode(hashlib.sha1((ws_key + ws_guid).encode("ascii")).digest()).decode("ascii")
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(resp)
+            # Echo one client frame back with a server-side prefix to prove bidirectional relay.
+            frame = conn.recv(4096)
+            if frame:
+                conn.sendall(b"echo:" + frame)
+
+    t_up = threading.Thread(target=_run_fake_ws_upstream, daemon=True)
+    t_up.start()
+    upstream_ready.wait(timeout=2.0)
+
+    token = "+".join(["xmuse", "wstun", "6" * 16])
+    state = ArbiterState(
+        state_file=tmp_path / "leases.json",
+        cell_endpoints={
+            "cell-01": {
+                "api_url": f"http://127.0.0.1:{upstream_port}",
+                "cdp_url": f"http://127.0.0.1:{upstream_port}",
+            }
+        },
+    )
+    arbiter_srv = create_arbiter_server(host="127.0.0.1", port=0, state=state, auth_token=token)
+    arbiter_port = arbiter_srv.server_address[1]
+    threading.Thread(target=arbiter_srv.serve_forever, daemon=True).start()
+    try:
+        status, _ = _http_json(
+            f"http://127.0.0.1:{arbiter_port}/cells",
+            method="POST",
+            body={"cell_id": "cell-01", "url": "https://example.com"},
+            token=token,
+        )
+        assert status == 201
+
+        ws_key = base64.b64encode(b"0123456789abcdef").decode("ascii")
+        expected_accept = base64.b64encode(hashlib.sha1((ws_key + ws_guid).encode("ascii")).digest()).decode("ascii")
+        with socket.create_connection(("127.0.0.1", arbiter_port), timeout=5) as client:
+            handshake = (
+                "GET /cells/cell-01/live-ws?interactive=true HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{arbiter_port}\r\n"
+                f"Authorization: Bearer {token}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii")
+            client.sendall(handshake)
+            resp_buf = b""
+            while b"\r\n\r\n" not in resp_buf:
+                chunk = client.recv(4096)
+                assert chunk
+                resp_buf += chunk
+            head = resp_buf.decode("iso-8859-1")
+            assert "101 Switching Protocols" in head
+            assert f"Sec-WebSocket-Accept: {expected_accept}" in head
+
+            # Bidirectional frame relay through the live-ws tunnel.
+            payload = b"\x81\x04ping"
+            client.sendall(payload)
+            echoed = client.recv(4096)
+            assert echoed == b"echo:" + payload
+
+        assert received_req_line == ["GET /v1/sessions/cast?interactive=false HTTP/1.1"]
+    finally:
+        t_up.join(timeout=2.0)
+        upstream_sock.close()
+        arbiter_srv.shutdown()
+        arbiter_srv.server_close()
+
+
+def test_open_cell_nav_failure_rollback_preserves_concurrent_human_takeover(tmp_path: Path) -> None:
+    token = "+".join(["xmuse", "rollback", "9" * 16])
+    state_holder: list[ArbiterState] = []
+
+    class TakeoverThenFailNavHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            # Simulate human taking over cell-01 concurrently while initial CDP navigation is in flight.
+            state_holder[0].takeover("cell-01", viewer_id="owner-web")
+            body = b"navigation failed"
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    steel_srv = HTTPServer(("127.0.0.1", 0), TakeoverThenFailNavHandler)
+    steel_port = steel_srv.server_address[1]
+    threading.Thread(target=steel_srv.serve_forever, daemon=True).start()
+
+    state = ArbiterState(
+        state_file=tmp_path / "leases.json",
+        cell_endpoints={
+            "cell-01": {
+                "api_url": f"http://127.0.0.1:{steel_port}",
+                "cdp_url": f"http://127.0.0.1:{steel_port}",
+            }
+        },
+    )
+    state_holder.append(state)
+    arbiter_srv = create_arbiter_server(
+        host="127.0.0.1",
+        port=0,
+        state=state,
+        auth_token=token,
+        require_cell_probe=True,
+    )
+    arbiter_port = arbiter_srv.server_address[1]
+    threading.Thread(target=arbiter_srv.serve_forever, daemon=True).start()
+    try:
+        status, err = _http_json(
+            f"http://127.0.0.1:{arbiter_port}/cells",
+            method="POST",
+            body={"cell_id": "cell-01", "url": "https://example.com/landing"},
+            token=token,
+        )
+        assert status == 502
+        assert err["error"] == "NAVIGATION_FAILED"
+        # Rollback must NOT close the lease that was taken over by HUMAN (epoch incremented 1 -> 2).
+        live = state.get_cell("cell-01")
+        assert live["holder"] == "HUMAN"
+        assert live["epoch"] == 2
+        assert state.list_cells()["active_count"] == 1
+    finally:
+        arbiter_srv.shutdown()
+        arbiter_srv.server_close()
+        steel_srv.shutdown()
+        steel_srv.server_close()

@@ -97,8 +97,9 @@ class ArbiterClient:
             body["egress_slot"] = egress_slot
         return self._request("POST", "/cells", body)
 
-    def close_cell(self, cell_id: str) -> dict[str, Any]:
-        return self._request("DELETE", f"/cells/{cell_id}")
+    def close_cell(self, cell_id: str, *, force: bool = False) -> dict[str, Any]:
+        suffix = "?force=1" if force else ""
+        return self._request("DELETE", f"/cells/{cell_id}{suffix}")
 
     def get_cell(self, cell_id: str) -> dict[str, Any]:
         return self._request("GET", f"/cells/{cell_id}")

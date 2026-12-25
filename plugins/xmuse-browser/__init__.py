@@ -118,6 +118,14 @@ class XMuseBrowserController:
             self._drivers[cell_id] = drv
         return drv
 
+    def _drop_driver(self, cell_id: str) -> None:
+        drv = self._drivers.pop(cell_id, None)
+        if drv is not None:
+            try:
+                drv.close()
+            except Exception:
+                pass
+
     def _resolve_epoch(self, cell_id: str, explicit_epoch: int | None) -> int:
         if explicit_epoch is not None:
             return int(explicit_epoch)
@@ -126,8 +134,29 @@ class XMuseBrowserController:
 
     def _fence(self, cell_id: str, *, epoch: int | None, action: str, is_screenshot: bool = False) -> tuple[dict[str, Any], int]:
         eff_epoch = self._resolve_epoch(cell_id, epoch)
-        cell = self._arbiter.assert_agent(cell_id, epoch=eff_epoch, action=action, is_screenshot=is_screenshot)
+        try:
+            cell = self._arbiter.assert_agent(cell_id, epoch=eff_epoch, action=action, is_screenshot=is_screenshot)
+        except ArbiterClientError as exc:
+            if exc.status_code == 409 or exc.error in ("HumanHasControl", "StaleEpoch"):
+                self._drop_driver(cell_id)
+            raise
         return cell, int(cell["epoch"])
+
+    def _update_metadata_fenced(self, cell_id: str, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._arbiter.update_metadata(cell_id, **kwargs)
+        except ArbiterClientError as exc:
+            if exc.status_code == 409 or exc.error in ("HumanHasControl", "StaleEpoch"):
+                self._drop_driver(cell_id)
+            raise
+
+    def _set_vault_filled_fenced(self, cell_id: str, *, epoch: int, unsubmitted: bool) -> dict[str, Any]:
+        try:
+            return self._arbiter.set_vault_filled(cell_id, epoch=epoch, unsubmitted=unsubmitted)
+        except ArbiterClientError as exc:
+            if exc.status_code == 409 or exc.error in ("HumanHasControl", "StaleEpoch"):
+                self._drop_driver(cell_id)
+            raise
 
     def open_cell(
         self,
@@ -146,7 +175,7 @@ class XMuseBrowserController:
                 self._fence(cid, epoch=epoch, action="open_navigate")
                 drv = self._get_driver(cid, str(cell["cdp_url"]))
                 nav = drv.goto(url)
-                cell = self._arbiter.update_metadata(
+                cell = self._update_metadata_fenced(
                     cid,
                     epoch=epoch,
                     url=nav.get("url") or url,
@@ -166,19 +195,14 @@ class XMuseBrowserController:
         return self._arbiter.list_cells()
 
     def close_cell(self, cell_id: str) -> dict[str, Any]:
-        drv = self._drivers.pop(cell_id, None)
-        if drv is not None:
-            try:
-                drv.close()
-            except Exception:
-                pass
+        self._drop_driver(cell_id)
         return self._arbiter.close_cell(cell_id)
 
     def navigate(self, cell_id: str, url: str, *, epoch: int | None = None) -> dict[str, Any]:
         cell, eff_epoch = self._fence(cell_id, epoch=epoch, action="navigate")
         drv = self._get_driver(cell_id, str(cell["cdp_url"]))
         nav = drv.goto(url)
-        updated = self._arbiter.update_metadata(
+        updated = self._update_metadata_fenced(
             cell_id,
             epoch=eff_epoch,
             url=nav.get("url") or url,
@@ -197,7 +221,7 @@ class XMuseBrowserController:
         cell, eff_epoch = self._fence(cell_id, epoch=epoch, action="click")
         drv = self._get_driver(cell_id, str(cell["cdp_url"]))
         res = drv.click(selector)
-        updated = self._arbiter.update_metadata(
+        updated = self._update_metadata_fenced(
             cell_id,
             epoch=eff_epoch,
             url=res.get("url") or cell.get("url"),
@@ -225,6 +249,7 @@ class XMuseBrowserController:
         drv = self._get_driver(cell_id, str(cell["cdp_url"]))
         drv.fill(selector, text, mark_blind_filled=False)
         if submit_key:
+            self._fence(cell_id, epoch=eff_epoch, action="type_submit")
             drv.press(selector, submit_key)
         return {
             "cell_id": cell_id,
@@ -249,11 +274,14 @@ class XMuseBrowserController:
     def screenshot(self, cell_id: str, *, full_page: bool = False, epoch: int | None = None) -> dict[str, Any]:
         cell, eff_epoch = self._fence(cell_id, epoch=epoch, action="screenshot", is_screenshot=True)
         drv = self._get_driver(cell_id, str(cell["cdp_url"]))
-        drv.inject_sensitive_mask(SENSITIVE_MASK_CSS, SENSITIVE_MASK_STYLE_ID)
         try:
+            drv.inject_sensitive_mask(SENSITIVE_MASK_CSS, SENSITIVE_MASK_STYLE_ID)
             raw_png = drv.screenshot_png(full_page=full_page)
         finally:
-            drv.remove_sensitive_mask(SENSITIVE_MASK_STYLE_ID)
+            try:
+                drv.remove_sensitive_mask(SENSITIVE_MASK_STYLE_ID)
+            except Exception:
+                pass
         return {
             "cell_id": cell_id,
             "epoch": eff_epoch,
@@ -309,7 +337,7 @@ class XMuseBrowserController:
                     f"Origin changed during approval: {live_origin!r} not in {list(allowed_origins)!r}"
                 )
             if not vault_locked:
-                self._arbiter.set_vault_filled(cell_id, epoch=eff_epoch, unsubmitted=True)
+                self._set_vault_filled_fenced(cell_id, epoch=eff_epoch, unsubmitted=True)
                 vault_locked = True
             drv.fill(selector, value, mark_blind_filled=True)
             filled_fields.append(field_name)
@@ -338,17 +366,17 @@ class XMuseBrowserController:
             self._fence(cell_id, epoch=eff_epoch, action="blind_fill_submit")
             res = drv.click(submit_selector)
             new_url = str(res.get("url") or drv.current_url() or page_url)
-            navigated = new_url != page_url
+            navigated = urllib.parse.urldefrag(new_url).url != urllib.parse.urldefrag(page_url).url
             if navigated:
                 submitted = True
                 still_unsubmitted = False
-                self._arbiter.set_vault_filled(cell_id, epoch=eff_epoch, unsubmitted=False)
-            self._arbiter.update_metadata(
+                self._set_vault_filled_fenced(cell_id, epoch=eff_epoch, unsubmitted=False)
+            self._update_metadata_fenced(
                 cell_id,
                 epoch=eff_epoch,
                 url=new_url,
                 title=res.get("title") or "",
-                clear_vault_filled_on_navigation=True,
+                clear_vault_filled_on_navigation=navigated,
             )
 
         return {
