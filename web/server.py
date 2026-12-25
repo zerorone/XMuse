@@ -57,15 +57,108 @@ def _load_gbrain_modules() -> tuple[Any, Any, Any, Any, Any]:
 ) = _load_gbrain_modules()
 
 _ALLOWED_HERMES_PREFIXES = ("/api/sessions", "/v1/models", "/v1/capabilities")
+_ALLOWED_VAULT_PREFIXES = (
+    "/api/vault/cards",
+    "/api/vault/approvals",
+    "/api/vault/grants",
+    "/api/vault/audit",
+)
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
-def _is_allowed_hermes_path(path: str) -> bool:
+def _is_allowed_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
     normalized = posixpath.normpath(path)
     return any(
         normalized == prefix or normalized.startswith(f"{prefix}/")
-        for prefix in _ALLOWED_HERMES_PREFIXES
+        for prefix in prefixes
     )
+
+
+def _is_allowed_hermes_path(path: str) -> bool:
+    return _is_allowed_prefix(path, _ALLOWED_HERMES_PREFIXES)
+
+
+def _is_allowed_vault_path(path: str) -> bool:
+    return _is_allowed_prefix(path, _ALLOWED_VAULT_PREFIXES)
+
+
+def _vault_upstream_path(raw_path: str) -> str:
+    parsed = urllib.parse.urlsplit(raw_path)
+    normalized = posixpath.normpath(parsed.path)
+    suffix = normalized[len("/api/vault") :]
+    target = f"/admin{suffix}"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    return target
+
+
+def _resolve_secret_env_or_file(explicit: str | None, env_var: str, file_env_var: str) -> str:
+    if explicit is not None:
+        return explicit.strip()
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        return env_val
+    path_val = os.environ.get(file_env_var, "").strip()
+    if path_val:
+        try:
+            return Path(path_val).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def _resolve_vault_admin_token(explicit_token: str | None) -> str:
+    return _resolve_secret_env_or_file(
+        explicit_token, "XMUSE_VAULT_ADMIN_TOKEN", "XMUSE_VAULT_ADMIN_TOKEN_FILE"
+    )
+
+
+def _proxy_json_upstream(
+    handler: BaseHTTPRequestHandler,
+    *,
+    base_url: str,
+    bearer_token: str,
+    method: str,
+    target_path: str,
+    body: bytes | None = None,
+    error_code: str = "vault_upstream_unreachable",
+) -> None:
+    parsed = urllib.parse.urlsplit(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    conn_cls = (
+        http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    )
+    conn = conn_cls(host, port, timeout=15)
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        headers["Content-Length"] = str(len(body))
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    try:
+        conn.request(method, target_path, body=body, headers=headers)
+        upstream = conn.getresponse()
+        payload = upstream.read()
+        ctype = upstream.getheader("Content-Type", "application/json; charset=utf-8")
+        handler.send_response(upstream.status)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        handler.wfile.write(payload)
+    except (OSError, http.client.HTTPException) as exc:
+        err = json.dumps({"error": error_code, "detail": str(exc)}, ensure_ascii=False).encode(
+            "utf-8"
+        )
+        handler.send_response(502)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", str(len(err)))
+        handler.end_headers()
+        handler.wfile.write(err)
+    finally:
+        conn.close()
 
 
 def _is_session_item_path(path: str) -> bool:
@@ -84,18 +177,7 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
 
 
 def _resolve_api_key(explicit_key: str | None) -> str:
-    if explicit_key is not None:
-        return explicit_key.strip()
-    env_key = os.environ.get("API_SERVER_KEY", "").strip()
-    if env_key:
-        return env_key
-    key_file = os.environ.get("API_SERVER_KEY_FILE", "").strip()
-    if key_file:
-        try:
-            return Path(key_file).read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
-    return ""
+    return _resolve_secret_env_or_file(explicit_key, "API_SERVER_KEY", "API_SERVER_KEY_FILE")
 
 
 def _check_single_writer_config(hermes_config_path: Path | None) -> dict[str, Any]:
@@ -197,6 +279,8 @@ def create_server(
     gbrain_token: str | None = None,
     gbrain_status_dir: Path | None = None,
     hermes_config_path: Path | None = None,
+    token_proxy_url: str | None = None,
+    vault_admin_token: str | None = None,
     web_root: Path = WEB_ROOT,
 ) -> ThreadingHTTPServer:
     resolved_hermes = (
@@ -204,6 +288,11 @@ def create_server(
     ).rstrip("/")
     resolved_gbrain = (
         gbrain_url if gbrain_url is not None else os.environ.get("XMUSE_GBRAIN_URL", "http://xmuse-gbrain:3131")
+    ).rstrip("/")
+    resolved_token_proxy = (
+        token_proxy_url
+        if token_proxy_url is not None
+        else os.environ.get("XMUSE_TOKEN_PROXY_URL", "http://xmuse-token-proxy:8650")
     ).rstrip("/")
     resolved_status_dir = (
         gbrain_status_dir
@@ -226,6 +315,9 @@ def create_server(
 
     def _get_api_key() -> str:
         return _resolve_api_key(hermes_api_key)
+
+    def _get_vault_admin_token() -> str:
+        return _resolve_vault_admin_token(vault_admin_token)
 
     class ConsoleHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -347,6 +439,26 @@ def create_server(
                 )
                 return
 
+            if path == "/api/vault/health":
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_token_proxy,
+                    bearer_token="",
+                    method="GET",
+                    target_path="/health",
+                )
+                return
+
+            if _is_allowed_vault_path(path):
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_token_proxy,
+                    bearer_token=_get_vault_admin_token(),
+                    method="GET",
+                    target_path=_vault_upstream_path(self.path),
+                )
+                return
+
             if _is_allowed_hermes_path(path):
                 _proxy_hermes_request(
                     self,
@@ -361,6 +473,19 @@ def create_server(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlsplit(self.path)
+            if _is_allowed_vault_path(parsed.path):
+                body = self._read_body()
+                if body is None:
+                    return
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_token_proxy,
+                    bearer_token=_get_vault_admin_token(),
+                    method="POST",
+                    target_path=_vault_upstream_path(self.path),
+                    body=body,
+                )
+                return
             if _is_allowed_hermes_path(parsed.path):
                 body = self._read_body()
                 if body is None:
@@ -378,6 +503,19 @@ def create_server(
 
         def _proxy_session_mutation(self, method: str, *, with_body: bool) -> None:
             parsed = urllib.parse.urlsplit(self.path)
+            if _is_allowed_vault_path(parsed.path):
+                body = self._read_body() if with_body else None
+                if with_body and body is None:
+                    return
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_token_proxy,
+                    bearer_token=_get_vault_admin_token(),
+                    method=method,
+                    target_path=_vault_upstream_path(self.path),
+                    body=body,
+                )
+                return
             if not _is_session_item_path(parsed.path):
                 self._send_json(405, {"error": "method_not_allowed"})
                 return

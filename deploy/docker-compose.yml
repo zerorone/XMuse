@@ -76,6 +76,40 @@ services:
       retries: 3
       start_period: 45s
 
+  xmuse-token-proxy:
+    image: ${XMUSE_CORE_IMAGE:-ghcr.io/zerorone/xmuse-core:dev}
+    restart: unless-stopped
+    depends_on:
+      xmuse-postgres:
+        condition: service_healthy
+    entrypoint: ["/usr/bin/tini", "--"]
+    command: ["/opt/hermes/.venv/bin/python", "/opt/xmuse/token-proxy/server.py"]
+    environment:
+      XMUSE_TOKEN_PROXY_HOST: 0.0.0.0
+      XMUSE_TOKEN_PROXY_PORT: "8650"
+      XMUSE_VAULT_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      XMUSE_VAULT_MASTER_KEY_FILE: /run/secrets/xmuse-vault-key/vault-master.key
+      XMUSE_VAULT_AUTO_CREATE_KEY: ${XMUSE_VAULT_AUTO_CREATE_KEY:-1}
+      XMUSE_VAULT_CALLER_TOKEN: ${XMUSE_VAULT_CALLER_TOKEN:-}
+      XMUSE_VAULT_CALLER_TOKEN_FILE: /run/xmuse-vault-caller-token/caller.token
+      XMUSE_VAULT_ADMIN_TOKEN: ${XMUSE_VAULT_ADMIN_TOKEN:-}
+      XMUSE_VAULT_ADMIN_TOKEN_FILE: /run/xmuse-vault-admin-token/admin.token
+      XMUSE_VAULT_ALERT_WEBHOOK_URL: ${XMUSE_VAULT_ALERT_WEBHOOK_URL:-}
+      XMUSE_CONCORD_PROXY_URL: ${XMUSE_CONCORD_PROXY_URL:-}
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/vault-key:/run/secrets/xmuse-vault-key"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/vault-caller-token:/run/xmuse-vault-caller-token"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/vault-admin-token:/run/xmuse-vault-admin-token"
+    networks:
+      - xmuse-internal
+      - xmuse-egress
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8650/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   xmuse-core:
     build:
       context: ..
@@ -87,12 +121,16 @@ services:
         condition: service_healthy
       xmuse-gbrain:
         condition: service_healthy
+      xmuse-token-proxy:
+        condition: service_healthy
     environment:
       HERMES_HOME: /opt/data
       XMUSE_GBRAIN_URL: http://xmuse-gbrain:3131
       XMUSE_GBRAIN_TOKEN: ${XMUSE_GBRAIN_TOKEN:-}
       XMUSE_GBRAIN_TOKEN_FILE: /opt/xmuse/gbrain-writer-token/writer.token
-      XMUSE_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      XMUSE_TOKEN_PROXY_URL: http://xmuse-token-proxy:8650
+      XMUSE_VAULT_CALLER_TOKEN: ${XMUSE_VAULT_CALLER_TOKEN:-}
+      XMUSE_VAULT_CALLER_TOKEN_FILE: /opt/xmuse/vault-caller-token/caller.token
       API_SERVER_HOST: 0.0.0.0
       API_SERVER_PORT: "8642"
       API_SERVER_KEY: ${API_SERVER_KEY:-}
@@ -109,6 +147,7 @@ services:
     volumes:
       - "${XMUSE_DATA_DIR:-~/.xmuse}/hermes:/opt/data"
       - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain-writer-token:/opt/xmuse/gbrain-writer-token:ro"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/vault-caller-token:/opt/xmuse/vault-caller-token:ro"
       - "${XMUSE_DATA_DIR:-~/.xmuse}/api-auth:/opt/xmuse/api-auth"
     networks:
       - xmuse-internal
@@ -134,6 +173,8 @@ services:
         condition: service_healthy
       xmuse-core:
         condition: service_healthy
+      xmuse-token-proxy:
+        condition: service_healthy
     entrypoint: ["/usr/bin/tini", "--"]
     command: ["/opt/hermes/.venv/bin/python", "/opt/xmuse/web/server.py"]
     environment:
@@ -146,9 +187,13 @@ services:
       XMUSE_GBRAIN_TOKEN: ${XMUSE_GBRAIN_READONLY_TOKEN:-}
       XMUSE_GBRAIN_TOKEN_FILE: /opt/xmuse/gbrain-reader-token/reader.token
       XMUSE_GBRAIN_STATUS_DIR: /data/gbrain-status
+      XMUSE_TOKEN_PROXY_URL: http://xmuse-token-proxy:8650
+      XMUSE_VAULT_ADMIN_TOKEN: ${XMUSE_VAULT_ADMIN_TOKEN:-}
+      XMUSE_VAULT_ADMIN_TOKEN_FILE: /opt/xmuse/vault-admin-token/admin.token
     volumes:
       - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain-reader-token:/opt/xmuse/gbrain-reader-token:ro"
       - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain-status:/data/gbrain-status:ro"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/vault-admin-token:/opt/xmuse/vault-admin-token:ro"
       - "${XMUSE_DATA_DIR:-~/.xmuse}/api-auth:/opt/xmuse/api-auth:ro"
     ports:
       - "127.0.0.1:${XMUSE_WEB_PORT:-8080}:8080"

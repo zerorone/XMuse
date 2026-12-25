@@ -1,4 +1,5 @@
 import { createConsoleClient } from "./api.js";
+import { createVaultController } from "./src/features/vault/vault.js";
 
 const client = createConsoleClient("");
 
@@ -568,3 +569,50 @@ els.scrim.addEventListener("click", closeDrawers);
 initAmbientParticles();
 void loadSessions();
 void refreshMemoryHealth();
+
+const vaultController = createVaultController({
+  client,
+  onToast: showToast,
+  elements: {
+    chatStage: els.timeline,
+    composerForm: els.composerForm,
+    vaultView: document.getElementById("vault-view"),
+    toggleVaultBtn: document.getElementById("toggle-vault-btn"),
+    closeVaultBtn: document.getElementById("vault-close-btn"),
+    refreshVaultBtn: document.getElementById("vault-refresh-btn"),
+    headerBadge: document.getElementById("vault-pending-badge"),
+    cardsCount: document.getElementById("vault-cards-count"),
+    grantsCount: document.getElementById("vault-grants-count"),
+    errorBanner: document.getElementById("vault-error"),
+    tabButtons: Array.from(document.querySelectorAll("[data-vault-tab]")),
+    cardsPane: document.getElementById("vault-pane-cards"),
+    grantsPane: document.getElementById("vault-pane-grants"),
+    auditPane: document.getElementById("vault-pane-audit"),
+    createForm: document.getElementById("vault-create-form"),
+    nameInput: document.getElementById("vault-card-name"),
+    kindSelect: document.getElementById("vault-card-kind"),
+    originsInput: document.getElementById("vault-card-origins"),
+    loginFields: document.getElementById("vault-login-fields"),
+    tokenFields: document.getElementById("vault-token-fields"),
+    usernameInput: document.getElementById("vault-card-username"),
+    passwordInput: document.getElementById("vault-card-password"),
+    totpInput: document.getElementById("vault-card-totp"),
+    tokenInput: document.getElementById("vault-card-token"),
+    headerTemplateInput: document.getElementById("vault-card-header-tpl"),
+    submitBtn: document.getElementById("vault-submit-btn"),
+    cancelEditBtn: document.getElementById("vault-cancel-edit-btn"),
+    cardsList: document.getElementById("vault-cards-list"),
+    grantsList: document.getElementById("vault-grants-list"),
+    auditList: document.getElementById("vault-audit-list"),
+    approvalModal: document.getElementById("vault-approval-modal"),
+    approvalCardHost: document.getElementById("vault-approval-card"),
+  },
+});
+vaultController.bindEvents();
+vaultController.startPolling(1500);
+
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && vaultController.state.open) {
+    vaultController.setOpen(false);
+  }
+});

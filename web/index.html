@@ -75,6 +75,14 @@
           </div>
 
           <div class="header-actions">
+            <button type="button" class="pill-btn pill-glass" id="toggle-vault-btn" aria-label="打开或返回凭据保险箱">
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <rect x="3.2" y="7.8" width="11.6" height="7.6" rx="2.4" stroke="currentColor" stroke-width="1.45" />
+                <path d="M6 7.8V5.8a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+              </svg>
+              <span>凭据保险箱</span>
+              <span class="inline-count tabular" id="vault-pending-badge">0</span>
+            </button>
             <button type="button" class="pill-btn pill-glass" id="toggle-memory-btn" aria-label="切换 GBrain 记忆面板">
               <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5" />
@@ -85,6 +93,103 @@
             </button>
           </div>
         </header>
+
+        <section class="vault-stage hidden" id="vault-view" aria-label="安全凭据卡片库">
+          <div class="vault-topbar">
+            <div>
+              <h3 class="vault-heading">安全凭据卡片库</h3>
+              <p class="vault-sub">AES-256-GCM 独立加密 · 每次读取强制带外三态审批 · 零明文进上下文</p>
+            </div>
+            <div class="vault-topbar-actions">
+              <button type="button" class="pill-btn pill-subtle" id="vault-refresh-btn">刷新</button>
+              <button type="button" class="pill-btn pill-glass" id="vault-close-btn">返回对话</button>
+            </div>
+          </div>
+
+          <div class="vault-segmented" role="tablist" aria-label="凭据保险箱分类">
+            <button type="button" class="vault-seg-btn is-active" role="tab" aria-selected="true" data-vault-tab="cards">
+              <span>凭据卡片</span>
+              <span class="inline-count tabular" id="vault-cards-count">0</span>
+            </button>
+            <button type="button" class="vault-seg-btn" role="tab" aria-selected="false" data-vault-tab="grants">
+              <span>永久授权</span>
+              <span class="inline-count tabular" id="vault-grants-count">0</span>
+            </button>
+            <button type="button" class="vault-seg-btn" role="tab" aria-selected="false" data-vault-tab="audit">
+              <span>审计日志</span>
+            </button>
+          </div>
+
+          <p class="inline-error hidden" id="vault-error" role="alert"></p>
+
+          <div class="vault-pane" id="vault-pane-cards">
+            <form class="vault-form-glass" id="vault-create-form" autocomplete="off">
+              <div class="vault-form-grid">
+                <label class="vault-field">
+                  <span class="vault-field-label">卡片名称</span>
+                  <input type="text" id="vault-card-name" class="vault-input" placeholder="例如：GitHub API Token 或 邮箱登录" required />
+                </label>
+                <label class="vault-field">
+                  <span class="vault-field-label">凭据类型</span>
+                  <select id="vault-card-kind" class="vault-input">
+                    <option value="login">账号密码 (login)</option>
+                    <option value="api_token">API Token (api_token)</option>
+                    <option value="oauth">OAuth 凭据 (oauth)</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="vault-field">
+                <span class="vault-field-label">允许的精确 Origin / API 基地址（每行一个，严禁通配符 *）</span>
+                <textarea id="vault-card-origins" class="vault-input vault-textarea" rows="2" placeholder="https://api.github.com/user" required></textarea>
+              </label>
+
+              <div class="vault-form-grid" id="vault-login-fields">
+                <label class="vault-field">
+                  <span class="vault-field-label">账号 / 邮箱（可选）</span>
+                  <input type="text" id="vault-card-username" class="vault-input" placeholder="name@example.com" />
+                </label>
+                <label class="vault-field">
+                  <span class="vault-field-label">密码（加密落盘，保存后永不回显）</span>
+                  <input type="password" id="vault-card-password" class="vault-input" autocomplete="new-password" placeholder="输入密码" />
+                </label>
+                <label class="vault-field">
+                  <span class="vault-field-label">TOTP Base32 密钥（可选）</span>
+                  <input type="password" id="vault-card-totp" class="vault-input" autocomplete="off" placeholder="可选，用于 2FA 盲填" />
+                </label>
+              </div>
+
+              <div class="vault-form-grid hidden" id="vault-token-fields">
+                <label class="vault-field">
+                  <span class="vault-field-label">Token / API Key（加密落盘，保存后永不回显）</span>
+                  <input type="password" id="vault-card-token" class="vault-input" autocomplete="new-password" placeholder="输入 Token 或密钥" />
+                </label>
+                <label class="vault-field">
+                  <span class="vault-field-label">注入请求头模板</span>
+                  <input type="text" id="vault-card-header-tpl" class="vault-input mono" value="Authorization: Bearer {token}" placeholder="Authorization: Bearer {token}" />
+                </label>
+              </div>
+
+              <div class="vault-form-actions">
+                <span class="vault-form-note">主密钥仅驻留隔离代理进程，Web 与模型均无法读取明文。</span>
+                <div class="vault-form-btn-group">
+                  <button type="button" id="vault-cancel-edit-btn" class="pill-btn pill-subtle hidden">取消编辑</button>
+                  <button type="submit" id="vault-submit-btn" class="pill-btn pill-primary">加密保存卡片</button>
+                </div>
+              </div>
+            </form>
+
+            <div class="vault-list" id="vault-cards-list"></div>
+          </div>
+
+          <div class="vault-pane hidden" id="vault-pane-grants">
+            <div class="vault-list" id="vault-grants-list"></div>
+          </div>
+
+          <div class="vault-pane hidden" id="vault-pane-audit">
+            <div class="vault-list" id="vault-audit-list"></div>
+          </div>
+        </section>
 
         <section class="message-timeline" id="message-timeline" aria-live="polite">
           <div class="hero-empty" id="empty-stage">
@@ -231,6 +336,10 @@
           </dl>
         </section>
       </aside>
+    </div>
+
+    <div class="approval-backdrop hidden" id="vault-approval-modal" role="dialog" aria-modal="true" aria-label="凭据访问三态审批">
+      <div class="approval-glass-card" id="vault-approval-card"></div>
     </div>
 
     <div class="scrim hidden" id="drawer-scrim"></div>

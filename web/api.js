@@ -102,7 +102,7 @@ export function createConsoleClient(baseUrl = "") {
       json = { raw: text };
     }
     if (!res.ok) {
-      const msg = json.detail || json.error || `HTTP ${res.status}`;
+      const msg = json.message || json.detail || json.error || `HTTP ${res.status}`;
       throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
     }
     return json;
@@ -183,6 +183,54 @@ export function createConsoleClient(baseUrl = "") {
       const res = await fetch(`${root}/api/memory/health`);
       const data = await res.json();
       return { ok: res.ok, ...data };
+    },
+    async listVaultCards() {
+      const data = await requestJson("/api/vault/cards");
+      return Array.isArray(data.cards) ? data.cards : [];
+    },
+    async createVaultCard(payload) {
+      const data = await requestJson("/api/vault/cards", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      return data.card;
+    },
+    async updateVaultCard(cardId, payload) {
+      const data = await requestJson(`/api/vault/cards/${encodeURIComponent(cardId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      return data.card;
+    },
+    async deleteVaultCard(cardId) {
+      return requestJson(`/api/vault/cards/${encodeURIComponent(cardId)}`, {
+        method: "DELETE",
+      });
+    },
+    async listPendingApprovals() {
+      const data = await requestJson("/api/vault/approvals/pending");
+      return Array.isArray(data.approvals) ? data.approvals : [];
+    },
+    async decideApproval(approvalId, decision) {
+      return requestJson(`/api/vault/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+    },
+    async listVaultGrants(includeRevoked = false) {
+      const qs = includeRevoked ? "?include_revoked=1" : "";
+      const data = await requestJson(`/api/vault/grants${qs}`);
+      return Array.isArray(data.grants) ? data.grants : [];
+    },
+    async revokeVaultGrant(grantId) {
+      return requestJson(`/api/vault/grants/${encodeURIComponent(grantId)}/revoke`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
+    async listVaultAudit(limit = 50) {
+      const data = await requestJson(`/api/vault/audit?limit=${encodeURIComponent(String(limit))}`);
+      return Array.isArray(data.audits) ? data.audits : [];
     },
   };
 }

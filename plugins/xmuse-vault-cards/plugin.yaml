@@ -1,0 +1,15 @@
+name: xmuse-vault-cards
+label: XMuse Credential Card Vault
+kind: backend
+version: 0.1.0
+description: >
+  Zero-knowledge credential card vault for XMuse with out-of-band 3-state approval
+  (once / permanent / deny), LoginBackend origin-bound handles, token proxy tooling,
+  and transform_tool_result secondary redaction.
+author: XMuse
+requires_hermes: ">=0.24.0"
+provides_tools:
+  - vault_list_cards
+  - vault_http_request
+provides_hooks:
+  - transform_tool_result

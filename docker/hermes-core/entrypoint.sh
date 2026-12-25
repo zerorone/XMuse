@@ -39,6 +39,7 @@ PY
 fi
 
 # Enforce I1 invariant fail-fast before Hermes starts: built-in mutable memory off + provider exclusively xmuse-memory-gbrain.
+# Also idempotently ensure `vault.xmuse_vault.enabled: true` when upgrading an existing config.yaml.
 if [ -f "${CONFIG_PATH}" ]; then
   "${PYTHON_BIN}" - "${CONFIG_PATH}" "${MEMORY_PLUGIN_DIR}" <<'PY'
 import importlib.util
@@ -55,8 +56,28 @@ spec = importlib.util.spec_from_file_location(
 mod = importlib.util.module_from_spec(spec)
 sys.modules["xmuse_memory_gbrain"] = mod
 spec.loader.exec_module(mod)
-data = mod.load_yaml_mapping(cfg_path.read_text(encoding="utf-8"))
+raw = cfg_path.read_text(encoding="utf-8")
+data = mod.load_yaml_mapping(raw)
 mod.assert_builtin_memory_disabled(data)
+
+vault_cfg = data.get("vault")
+xmuse_vault_cfg = vault_cfg.get("xmuse_vault") if isinstance(vault_cfg, dict) else None
+has_xmuse_vault_enabled = isinstance(xmuse_vault_cfg, dict) and xmuse_vault_cfg.get("enabled") is True
+if not has_xmuse_vault_enabled:
+    from ruamel.yaml import YAML
+
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    doc = yaml.load(raw) or {}
+    if not isinstance(doc.get("vault"), dict):
+        doc["vault"] = {}
+    if not isinstance(doc["vault"].get("xmuse_vault"), dict):
+        doc["vault"]["xmuse_vault"] = {}
+    doc["vault"]["xmuse_vault"]["enabled"] = True
+    tmp = cfg_path.with_suffix(".yaml.tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        yaml.dump(doc, fh)
+    tmp.replace(cfg_path)
 PY
 fi
 

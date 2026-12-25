@@ -296,7 +296,16 @@ def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[st
     if not compose_path.is_file():
         return ["compose: missing deploy/docker-compose.yml"]
 
-    allowed_data_root = (Path.home() / ".xmuse").resolve()
+    data_dir_env = os.environ.get("XMUSE_DATA_DIR", "").strip()
+    allowed_data_root = (
+        Path(data_dir_env).expanduser().resolve()
+        if data_dir_env
+        else (Path.home() / ".xmuse").resolve()
+    )
+    if allowed_data_root.is_relative_to(repo_root.resolve()):
+        return [
+            f"compose: XMUSE_DATA_DIR '{allowed_data_root}' must live outside the repository"
+        ]
     data, load_err = _load_compose_json(compose_path)
     if load_err or data is None:
         return [load_err or "compose: failed to parse deploy/docker-compose.yml"]
