@@ -3,8 +3,10 @@ set -eu
 
 HERMES_HOME_DIR="${HERMES_HOME:-/opt/data}"
 CONFIG_PATH="${HERMES_HOME_DIR}/config.yaml"
-TEMPLATE_PATH="/opt/xmuse/config.yaml.tmpl"
+TEMPLATE_PATH="${XMUSE_CONFIG_TEMPLATE:-/opt/xmuse/config.yaml.tmpl}"
 API_KEY_FILE="${API_SERVER_KEY_FILE:-/opt/xmuse/api-auth/api_server.key}"
+PYTHON_BIN="${HERMES_PYTHON:-/opt/hermes/.venv/bin/python}"
+MEMORY_PLUGIN_DIR="${XMUSE_MEMORY_PLUGIN_DIR:-/opt/hermes/plugins/memory/xmuse-memory-gbrain}"
 
 mkdir -p "${HERMES_HOME_DIR}"
 
@@ -14,7 +16,7 @@ fi
 
 # Ensure Hermes API server always has a strong (>=16 chars, non-placeholder) API_SERVER_KEY.
 if [ -z "${API_SERVER_KEY:-}" ]; then
-  API_SERVER_KEY="$(/opt/hermes/.venv/bin/python - "${API_KEY_FILE}" <<'PY'
+  API_SERVER_KEY="$("${PYTHON_BIN}" - "${API_KEY_FILE}" <<'PY'
 import os, secrets, sys
 from pathlib import Path
 
@@ -38,13 +40,13 @@ fi
 
 # Enforce I1 invariant fail-fast before Hermes starts: built-in mutable memory off + provider exclusively xmuse-memory-gbrain.
 if [ -f "${CONFIG_PATH}" ]; then
-  /opt/hermes/.venv/bin/python - "${CONFIG_PATH}" <<'PY'
+  "${PYTHON_BIN}" - "${CONFIG_PATH}" "${MEMORY_PLUGIN_DIR}" <<'PY'
 import importlib.util
 import sys
 from pathlib import Path
 
 cfg_path = Path(sys.argv[1])
-pkg = Path("/opt/hermes/plugins/memory/xmuse-memory-gbrain")
+pkg = Path(sys.argv[2])
 spec = importlib.util.spec_from_file_location(
     "xmuse_memory_gbrain",
     pkg / "__init__.py",
@@ -56,6 +58,15 @@ spec.loader.exec_module(mod)
 data = mod.load_yaml_mapping(cfg_path.read_text(encoding="utf-8"))
 mod.assert_builtin_memory_disabled(data)
 PY
+fi
+
+# Optional mobile QQ chat delegates plugin installation and recovery to Hermes gateway startup
+# (gateway.run_startup.recover_left_core_at_gateway_start). Only surface a redacted notice on
+# half-configured credentials so neither QQ_APP_ID nor QQ_CLIENT_SECRET is ever echoed to logs.
+if [ -n "${QQ_APP_ID:-}" ] && [ -z "${QQ_CLIENT_SECRET:-}" ]; then
+  echo "[xmuse-core] INFO: QQ_APP_ID is set without QQ_CLIENT_SECRET; qqbot will stay idle." >&2
+elif [ -z "${QQ_APP_ID:-}" ] && [ -n "${QQ_CLIENT_SECRET:-}" ]; then
+  echo "[xmuse-core] INFO: QQ_CLIENT_SECRET is set without QQ_APP_ID; qqbot will stay idle." >&2
 fi
 
 exec "$@"

@@ -19,3 +19,10 @@ platforms:
     enabled: true
     host: 0.0.0.0
     port: 8642
+  qqbot:
+    # Optional mobile QQ chat via Hermes official built-in qqbot plugin (QQ Bot API v2 outbound WebSocket).
+    # Omit `enabled` intentionally: Hermes keeps qqbot idle when QQ_APP_ID / QQ_CLIENT_SECRET are unset,
+    # and auto-enables via env_enablement_fn once both credentials are provided in deploy/.env.
+    extra:
+      dm_policy: pairing
+      group_policy: allowlist

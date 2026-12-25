@@ -53,6 +53,13 @@ spec = importlib.util.spec_from_file_location('xmuse_memory_gbrain', pkg / '__in
 mod = importlib.util.module_from_spec(spec); sys.modules['xmuse_memory_gbrain'] = mod; spec.loader.exec_module(mod); \
 cfg = mod.load_yaml_mapping(pathlib.Path('/opt/xmuse/config.yaml.tmpl').read_text(encoding='utf-8')); \
 mod.assert_builtin_memory_disabled(cfg); \
+from gateway.config_loader import merge_platform_sections; \
+from gateway.config import PlatformConfig; \
+merged = merge_platform_sections(cfg, cfg.get('gateway'), {}, also=frozenset({'qqbot'})); \
+qq_raw = merged.get('qqbot') or {}; \
+qq_cfg = PlatformConfig.from_dict(qq_raw); \
+assert qq_cfg.enabled is False and not qq_cfg.extra.get('_enabled_explicit'), qq_raw; \
+assert qq_cfg.extra.get('dm_policy') == 'pairing' and qq_cfg.extra.get('group_policy') == 'allowlist', qq_cfg.extra; \
 sys.path.insert(0, '/opt/xmuse/web'); \
 import server; \
 assert callable(server.create_server)"
