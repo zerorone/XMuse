@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
+import os
+import select
 import socket
 import sys
 import threading
 import urllib.error
 import urllib.request
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -289,34 +292,10 @@ def test_live_view_proxy_forces_interactive_false_in_watch_only_and_web_proxies_
             self.end_headers()
             self.wfile.write(body)
 
-    steel_srv = HTTPServer(("127.0.0.1", 0), FakeSteelHandler)
-    steel_port = steel_srv.server_address[1]
-    threading.Thread(target=steel_srv.serve_forever, daemon=True).start()
-
-    arbiter_token = "+".join(["xmuse", "arb", "1" * 16])
-    state = ArbiterState(
-        cell_endpoints={
-            "cell-01": {
-                "api_url": f"http://127.0.0.1:{steel_port}",
-                "cdp_url": f"http://127.0.0.1:{steel_port}",
-            }
-        }
-    )
-    arbiter_srv = create_arbiter_server(host="127.0.0.1", port=0, state=state, auth_token=arbiter_token)
-    arbiter_port = arbiter_srv.server_address[1]
-    threading.Thread(target=arbiter_srv.serve_forever, daemon=True).start()
-
-    web_mod = _load_web_server_mod()
-    web_srv = web_mod.create_server(
-        host="127.0.0.1",
-        port=0,
-        arbiter_url=f"http://127.0.0.1:{arbiter_port}",
-        arbiter_token=arbiter_token,
-    )
-    web_port = web_srv.server_address[1]
-    threading.Thread(target=web_srv.serve_forever, daemon=True).start()
-
-    try:
+    steel = HTTPServer(("127.0.0.1", 0), FakeSteelHandler)
+    base = f"http://127.0.0.1:{steel.server_port}"
+    state = ArbiterState(cell_endpoints={"cell-01": {"api_url": base, "cdp_url": base}})
+    with _serving(steel), _browser_servers(state) as (web_port, _, _):
         # Open cell via Web proxy -> arbiter.
         status, opened = _http_json(
             f"http://127.0.0.1:{web_port}/api/browser/cells",
@@ -326,19 +305,27 @@ def test_live_view_proxy_forces_interactive_false_in_watch_only_and_web_proxies_
         assert status == 201
         assert opened["interactive"] is False
 
-        # Even if client tampers with ?interactive=true, arbiter forces interactive=false in Watch-Only,
-        # AND rewrites Steel's absolute ws://localhost:3000/v1/sessions/cast to the public Web host!
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{web_port}/api/browser/cells/cell-01/live?interactive=true",
-            timeout=5,
-        ) as resp:
+        live = f"127.0.0.1:{web_port}/api/browser/cells/cell-01/live"
+        with urllib.request.urlopen(f"http://{live}?interactive=true&epoch=99", timeout=5) as resp:
             assert resp.status == 200
+            assert resp.headers["Content-Type"] == "text/html; charset=utf-8"
+            assert resp.headers["Cache-Control"] == "no-store"
             assert resp.headers.get("X-XMuse-Interactive") == "false"
             html = resp.read().decode("utf-8")
-            assert "interactive=false" in html
+            assert f"ws://{live}/ws?interactive=false&epoch={opened['epoch']}" in html
+            assert "<canvas" in html
             assert "ws://localhost:3000" not in html
-            assert f"ws://127.0.0.1:{web_port}/api/browser/cells/cell-01/live/v1/sessions/cast?interactive=false" in html
-        assert captured_paths[-1].endswith("interactive=false")
+        assert captured_paths == []
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(f"http://{live}/ws", timeout=3)
+        assert error.value.code == 426
+        assert error.value.headers["Upgrade"] == "websocket"
+        error.value.close()
+
+        # Explicit Steel paths keep the legacy HTML rewrite and lease enforcement.
+        with urllib.request.urlopen(f"http://{live}/v1/sessions/debug?interactive=true", timeout=5) as resp:
+            assert f"ws://{live}/v1/sessions/cast?interactive=false" in resp.read().decode()
+        assert captured_paths == ["/v1/sessions/debug?interactive=false"]
 
         # After takeover, live proxy switches to interactive=true.
         status, taken = _http_json(
@@ -348,22 +335,13 @@ def test_live_view_proxy_forces_interactive_false_in_watch_only_and_web_proxies_
         )
         assert status == 200 and taken["interactive"] is True
 
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{web_port}/api/browser/cells/cell-01/live?interactive=false",
-            timeout=5,
-        ) as resp:
+        req = urllib.request.Request(f"http://{live}?interactive=false", headers={"X-Forwarded-Proto": "https"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
             assert resp.status == 200
             assert resp.headers.get("X-XMuse-Interactive") == "true"
             html = resp.read().decode("utf-8")
-            assert "interactive=true" in html
-        assert captured_paths[-1].endswith("interactive=true")
-    finally:
-        web_srv.shutdown()
-        web_srv.server_close()
-        arbiter_srv.shutdown()
-        arbiter_srv.server_close()
-        steel_srv.shutdown()
-        steel_srv.server_close()
+            assert f"wss://{live}/ws?interactive=true&epoch={taken['epoch']}" in html
+        assert len(captured_paths) == 1
 
 
 @pytest.fixture
@@ -586,107 +564,365 @@ def test_open_cell_rolls_back_and_returns_502_when_cdp_navigation_fails(tmp_path
         steel_srv.server_close()
 
 
-def test_live_ws_real_loopback_upgrade_handshake_and_bidirectional_relay(tmp_path: Path) -> None:
-    ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-    received_req_line: list[str] = []
-    upstream_ready = threading.Event()
-
-    upstream_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    upstream_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    upstream_sock.bind(("127.0.0.1", 0))
-    upstream_port = upstream_sock.getsockname()[1]
-    upstream_sock.listen(1)
-
-    def _run_fake_ws_upstream() -> None:
-        upstream_ready.set()
-        conn, _ = upstream_sock.accept()
-        with conn:
-            req_buf = b""
-            while b"\r\n\r\n" not in req_buf:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    return
-                req_buf += chunk
-            header_text = req_buf.decode("iso-8859-1")
-            lines = header_text.split("\r\n")
-            received_req_line.append(lines[0])
-            ws_key = ""
-            for line in lines[1:]:
-                if line.lower().startswith("sec-websocket-key:"):
-                    ws_key = line.split(":", 1)[1].strip()
-            accept = base64.b64encode(hashlib.sha1((ws_key + ws_guid).encode("ascii")).digest()).decode("ascii")
-            resp = (
-                "HTTP/1.1 101 Switching Protocols\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-            ).encode("ascii")
-            conn.sendall(resp)
-            # Echo one client frame back with a server-side prefix to prove bidirectional relay.
-            frame = conn.recv(4096)
-            if frame:
-                conn.sendall(b"echo:" + frame)
-
-    t_up = threading.Thread(target=_run_fake_ws_upstream, daemon=True)
-    t_up.start()
-    upstream_ready.wait(timeout=2.0)
-
-    token = "+".join(["xmuse", "wstun", "6" * 16])
-    state = ArbiterState(
-        state_file=tmp_path / "leases.json",
-        cell_endpoints={
-            "cell-01": {
-                "api_url": f"http://127.0.0.1:{upstream_port}",
-                "cdp_url": f"http://127.0.0.1:{upstream_port}",
-            }
-        },
-    )
-    arbiter_srv = create_arbiter_server(host="127.0.0.1", port=0, state=state, auth_token=token)
-    arbiter_port = arbiter_srv.server_address[1]
-    threading.Thread(target=arbiter_srv.serve_forever, daemon=True).start()
+@contextmanager
+def _serving(server):
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread.start()
     try:
-        status, _ = _http_json(
-            f"http://127.0.0.1:{arbiter_port}/cells",
-            method="POST",
-            body={"cell_id": "cell-01", "url": "https://example.com"},
-            token=token,
-        )
-        assert status == 201
-
-        ws_key = base64.b64encode(b"0123456789abcdef").decode("ascii")
-        expected_accept = base64.b64encode(hashlib.sha1((ws_key + ws_guid).encode("ascii")).digest()).decode("ascii")
-        with socket.create_connection(("127.0.0.1", arbiter_port), timeout=5) as client:
-            handshake = (
-                "GET /cells/cell-01/live-ws?interactive=true HTTP/1.1\r\n"
-                f"Host: 127.0.0.1:{arbiter_port}\r\n"
-                f"Authorization: Bearer {token}\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Key: {ws_key}\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n"
-            ).encode("ascii")
-            client.sendall(handshake)
-            resp_buf = b""
-            while b"\r\n\r\n" not in resp_buf:
-                chunk = client.recv(4096)
-                assert chunk
-                resp_buf += chunk
-            head = resp_buf.decode("iso-8859-1")
-            assert "101 Switching Protocols" in head
-            assert f"Sec-WebSocket-Accept: {expected_accept}" in head
-
-            # Bidirectional frame relay through the live-ws tunnel.
-            payload = b"\x81\x04ping"
-            client.sendall(payload)
-            echoed = client.recv(4096)
-            assert echoed == b"echo:" + payload
-
-        assert received_req_line == ["GET /v1/sessions/cast?interactive=false HTTP/1.1"]
+        yield server.server_port
     finally:
-        t_up.join(timeout=2.0)
-        upstream_sock.close()
-        arbiter_srv.shutdown()
-        arbiter_srv.server_close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+
+@contextmanager
+def _browser_servers(state):
+    token = os.urandom(16).hex()
+    arbiter = create_arbiter_server(host="127.0.0.1", port=0, state=state, auth_token=token)
+    with _serving(arbiter) as arbiter_port:
+        web = _load_web_server_mod().create_server(
+            host="127.0.0.1", port=0, arbiter_url=f"http://127.0.0.1:{arbiter_port}", arbiter_token=token,
+        )
+        with _serving(web) as web_port:
+            yield web_port, arbiter_port, token
+
+
+def _ws_accept(key):
+    guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    return base64.b64encode(hashlib.sha1((key + guid).encode("ascii")).digest()).decode("ascii")
+
+
+def _upgrade_request(port, path, extra_headers=""):
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    request = (
+        f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_headers}"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    return request.encode("ascii"), _ws_accept(key)
+
+
+def _upgrade_response(accept):
+    return (
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    ).encode("ascii")
+
+
+def test_live_ws_rejects_invalid_handshake_before_connecting_to_chrome():
+    state = ArbiterState()
+    state.open_cell(cell_id="cell-01")
+    with _browser_servers(state) as (web_port, _, _):
+        request, _ = _upgrade_request(web_port, "/api/browser/cells/cell-01/live/ws")
+        with socket.create_connection(("127.0.0.1", web_port), timeout=3) as client:
+            client.sendall(request.replace(b"Version: 13", b"Version: 12"))
+            with client.makefile("rb") as response:
+                assert b" 400 " in response.readline()
+
+
+@pytest.mark.parametrize("via_web", [False, True])
+def test_live_ws_real_loopback_upgrade_handshake_and_bidirectional_relay(via_web) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as steel:
+        steel.settimeout(3)
+        base = f"http://127.0.0.1:{steel.getsockname()[1]}"
+        state = ArbiterState(cell_endpoints={"cell-01": {"api_url": base, "cdp_url": base}})
+        state.open_cell(cell_id="cell-01")
+        with _browser_servers(state) as (web_port, arbiter_port, token):
+            port = web_port if via_web else arbiter_port
+            prefix = "/api/browser" if via_web else ""
+            extra = "X-Forwarded-Proto: https\r\n" if via_web else f"Authorization: Bearer {token}\r\n"
+            request, accept = _upgrade_request(port, prefix + "/cells/cell-01/live-ws?interactive=true", extra)
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                # 同一批字节内的掩码帧必须从 HTTP 空行后第一字节开始，不能丢掉预读内容。
+                frame = b"\x81\x84\x01\x02\x03\x04qkmc"
+                client.sendall(request + frame)
+                upstream, _ = steel.accept()
+                with upstream, upstream.makefile("rb") as reader:
+                    upstream.settimeout(2)
+                    assert reader.readline() == b"GET /v1/sessions/cast?interactive=false HTTP/1.1\r\n"
+                    headers = http.client.parse_headers(reader)
+                    assert "Authorization" not in headers
+                    assert _ws_accept(headers["Sec-WebSocket-Key"]) == accept
+                    upstream.sendall(_upgrade_response(accept) + b"\x81\x04pong")
+                    assert reader.read(len(frame)) == frame
+                    if via_web:
+                        assert headers.get_all("X-Forwarded-Host") == [f"127.0.0.1:{web_port}"]
+                        assert headers.get_all("X-Forwarded-Proto") == ["https"]
+                    with client.makefile("rb") as response:
+                        assert response.readline() == b"HTTP/1.1 101 Switching Protocols\r\n"
+                        assert http.client.parse_headers(response)["Sec-WebSocket-Accept"] == accept
+                        assert response.read(6) == b"\x81\x04pong"
+
+
+def _frame(data, *, masked=False, opcode=1, final=True):
+    size = len(data)
+    extra = b""
+    if size >= 65536:
+        extra, size = size.to_bytes(8, "big"), 127
+    elif size >= 126:
+        extra, size = size.to_bytes(2, "big"), 126
+    header = bytes([opcode | (128 if final else 0), size | (128 if masked else 0)]) + extra
+    if not masked:
+        return header + data
+    mask = os.urandom(4)
+    return header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+class _Wire:
+    """Independent wire peer for both sides of the real HTTP/WS proxy chain."""
+
+    def __init__(self, sock, reader, *, client):
+        self.sock = sock
+        self.reader = reader
+        self.client = client
+
+    def receive_frame(self, opcode=1):
+        flags, size = self.reader.read(2)
+        assert flags == 128 | opcode
+        assert bool(size & 128) is not self.client
+        size &= 127
+        if size >= 126:
+            size = int.from_bytes(self.reader.read(2 if size == 126 else 8), "big")
+        mask = b"" if self.client else self.reader.read(4)
+        data = self.reader.read(size)
+        assert len(data) == size
+        if mask:
+            return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        return data
+
+    def receive(self):
+        return json.loads(self.receive_frame())
+
+    def send(self, **message):
+        self.sock.sendall(_frame(json.dumps(message).encode(), masked=self.client))
+
+    def command(self, method, **result):
+        cmd = self.receive()
+        assert cmd["method"] == method
+        if method.startswith("Target."):
+            assert "sessionId" not in cmd
+        else:
+            assert cmd["sessionId"] == "attached"
+        if method != "Page.stopScreencast":
+            self.send(id=cmd["id"], result=result, sessionId=cmd.get("sessionId"))
+        return cmd.get("params", {})
+
+
+@contextmanager
+def _cdp_bridge(*, discover=False):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(3)
+        address = f"127.0.0.1:{listener.getsockname()[1]}"
+        endpoint = {"api_url": "http://" + address, "cdp_url": ("http://" if discover else "ws://") + address + "/"}
+        state = ArbiterState(cell_endpoints={"cell-01": endpoint})
+        state.open_cell(cell_id="cell-01", url="https://app.example/")
+        with _browser_servers(state) as (port, _, _):
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client, client.makefile("rb") as viewer:
+                request, accept = _upgrade_request(port, "/api/browser/cells/cell-01/live/ws?interactive=true&epoch=99")
+                client.sendall(request)
+                assert viewer.readline().startswith(b"HTTP/1.1 101 ")
+                assert http.client.parse_headers(viewer)["Sec-WebSocket-Accept"] == accept
+                path = "/"
+                if discover:
+                    probe, _ = listener.accept()
+                    with probe, probe.makefile("rb") as version:
+                        probe.settimeout(3)
+                        assert version.readline() == b"GET /json/version HTTP/1.1\r\n"
+                        assert http.client.parse_headers(version)["Host"] == address
+                        path = "/devtools/browser/test?mode=cdp"
+                        body = json.dumps({"webSocketDebuggerUrl": f"ws://{address}{path}"}).encode()
+                        probe.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+                remote, _ = listener.accept()
+                with remote, remote.makefile("rb") as chrome:
+                    remote.settimeout(3)
+                    assert chrome.readline() == f"GET {path} HTTP/1.1\r\n".encode()
+                    headers = http.client.parse_headers(chrome)
+                    assert headers["Upgrade"].lower() == "websocket"
+                    assert headers["Sec-WebSocket-Version"] == "13"
+                    assert "Authorization" not in headers
+                    remote.sendall(_upgrade_response(_ws_accept(headers["Sec-WebSocket-Key"])))
+                    yield state, _Wire(client, viewer, client=True), _Wire(remote, chrome, client=False)
+
+
+def _attach_page(chrome, pages, expected):
+    chrome.command("Target.getTargets", targetInfos=pages)
+    if not pages:
+        assert chrome.command("Target.createTarget", targetId=expected) == {"url": "about:blank"}
+    assert chrome.command("Target.attachToTarget", sessionId="attached") == {"targetId": expected, "flatten": True}
+    assert chrome.command("Page.enable") == {}
+    assert chrome.command("Page.startScreencast") == {
+        "format": "jpeg", "quality": 75, "maxWidth": 1280, "maxHeight": 720, "everyNthFrame": 1,
+    }
+
+
+def _close_viewer(viewer, chrome):
+    payload = (1000).to_bytes(2, "big")
+    viewer.sock.sendall(_frame(payload, masked=True, opcode=8))
+    assert viewer.receive_frame(opcode=8) == payload
+    assert chrome.command("Page.stopScreencast") == {}
+    assert chrome.receive_frame(opcode=8)
+    assert chrome.reader.read(1) == b""
+
+
+def test_native_screencast_static_first_frame_fragmented_jpeg_ack_and_close():
+    with _cdp_bridge() as (_, viewer, chrome):
+        pages = [
+            {"type": "page", "targetId": "other", "url": "https://other.example/"},
+            {"type": "page", "targetId": "selected", "url": "https://app.example/", "title": "Example"},
+        ]
+        _attach_page(chrome, pages, "selected")
+        still = base64.b64encode(b"still" * 200).decode()
+        assert chrome.command("Page.captureScreenshot", data=still) == {"format": "jpeg", "quality": 75}
+        first = viewer.receive()
+        assert first["type"] == "frame" and first["data"] == still
+        assert first["interactive"] is False and first["epoch"] == 1
+        assert first["url"] == "https://app.example/" and first["title"] == "Example"
+
+        # A large continuation and an interleaved control frame exercise both extended lengths.
+        jpeg = base64.b64encode(b"frame" * 24000).decode()
+        event = json.dumps({
+            "sessionId": "attached", "method": "Page.screencastFrame",
+            "params": {"sessionId": 71, "data": jpeg, "metadata": {"deviceWidth": 1440, "deviceHeight": 900}},
+        }).encode()
+        chrome.sock.sendall(_frame(event[:512], final=False) + _frame(b"hi", opcode=9) + _frame(event[512:], opcode=0))
+        assert chrome.receive_frame(opcode=10) == b"hi"
+        assert chrome.command("Page.screencastFrameAck") == {"sessionId": 71}
+        assert viewer.receive() == {
+            "type": "frame", "data": jpeg, "width": 1440, "height": 900,
+            "interactive": False, "epoch": 1, "url": "https://app.example/", "title": "Example",
+        }
+        chrome.send(method="Page.frameNavigated", sessionId="attached", params={"frame": {"parentId": "p", "url": "child"}})
+        chrome.send(method="Page.frameNavigated", sessionId="attached", params={"frame": {"url": "https://app.example/next"}})
+        meta = viewer.receive()
+        assert meta["type"] == "meta" and meta["url"] == "https://app.example/next"
+        _close_viewer(viewer, chrome)
+
+
+def test_screencast_inputs_follow_live_lease_and_fence_navigation_history(monkeypatch):
+    with _cdp_bridge(discover=True) as (state, viewer, chrome):
+        pages = [
+            {"type": "worker", "targetId": "worker", "url": "https://app.example/"},
+            {"type": "page", "targetId": "tools", "url": "devtools://devtools"},
+            {"type": "page", "targetId": "extension", "url": "chrome-extension://example"},
+            {"type": "page", "targetId": "blank", "url": "about:blank"},
+            {"type": "page", "targetId": "visible", "url": "https://visible.example/"},
+        ]
+        _attach_page(chrome, pages, "visible")
+        chrome.command("Page.captureScreenshot", data="AA==")
+        assert viewer.receive()["url"] == "https://visible.example/"
+        mouse = {"event": "mousePressed", "x": 30, "y": 14, "button": "left", "clickCount": 1, "modifiers": 2}
+        key = {"event": "rawKeyDown", "key": "x", "code": "KeyX", "windowsVirtualKeyCode": 88, "modifiers": 0}
+        url = "https://example.org/next"
+        for kind, fields in [("mouse", mouse), ("key", key), ("navigate", {"url": url})]:
+            viewer.send(type=kind, interactive=True, **fields)
+            assert viewer.receive() == {"type": "rejected", "reason": "watch_only", "interactive": False, "epoch": 1}
+        viewer.send(type="ping")
+        assert viewer.receive() == {"type": "pong", "interactive": False, "epoch": 1}
+        assert not select.select([chrome.sock], [], [], 0)[0]
+
+        calls = []
+        heartbeat = state.mark_viewer_heartbeat
+
+        def record_heartbeat(cell_id):
+            calls.append(cell_id)
+            return heartbeat(cell_id)
+
+        monkeypatch.setattr(state, "mark_viewer_heartbeat", record_heartbeat)
+        assert state.takeover("cell-01")["epoch"] == 2
+        viewer.send(type="mouse", **mouse)
+        assert chrome.command("Input.dispatchMouseEvent") == {
+            "type": "mousePressed", "x": 30, "y": 14, "button": "left", "clickCount": 1, "modifiers": 2,
+        }
+        wheel = {"x": 44, "y": 8, "deltaX": -2.5, "deltaY": 100, "modifiers": 1}
+        viewer.send(type="wheel", **wheel)
+        assert chrome.command("Input.dispatchMouseEvent") == {"type": "mouseWheel", **wheel}
+        viewer.send(type="key", **key)
+        assert chrome.command("Input.dispatchKeyEvent") == {
+            "type": "rawKeyDown", "key": "x", "code": "KeyX", "windowsVirtualKeyCode": 88, "modifiers": 0,
+        }
+        text = "输入法" * 30
+        data = json.dumps({"type": "text", "text": text}).encode()
+        viewer.sock.sendall(
+            _frame(data[:10], masked=True, final=False)
+            + _frame(b"ok", masked=True, opcode=9)
+            + _frame(data[10:], masked=True, opcode=0)
+        )
+        assert viewer.receive_frame(opcode=10) == b"ok"
+        assert chrome.command("Input.insertText") == {"text": text}
+        viewer.send(type="navigate", url="about:blank")
+        assert viewer.receive()["reason"] == "invalid_url"
+        viewer.send(type="navigate", url=url)
+        assert chrome.command("Page.navigate") == {"url": url}
+        viewer.send(type="reload")
+        assert chrome.command("Page.reload") == {}
+        assert calls == ["cell-01"]
+        viewer.send(type="reload", epoch=1)
+        assert viewer.receive() == {"type": "rejected", "reason": "stale_epoch", "epoch": 2, "interactive": True}
+        history = {"currentIndex": 1, "entries": [{"id": 17}, {"id": 23}, {"id": 29}]}
+        for kind, expected in [("back", 17), ("forward", 29)]:
+            viewer.send(type=kind)
+            assert chrome.command("Page.getNavigationHistory", **history) == {}
+            assert chrome.command("Page.navigateToHistoryEntry") == {"entryId": expected}
+
+        viewer.send(type="back")
+        pending = chrome.receive()
+        assert pending["method"] == "Page.getNavigationHistory"
+        state.handback("cell-01")
+        chrome.send(id=pending["id"], sessionId="attached", result=history)
+        assert viewer.receive() == {"type": "rejected", "reason": "watch_only", "interactive": False, "epoch": 3}
+        viewer.send(type="text", text="stale")
+        assert viewer.receive()["reason"] == "watch_only"
+        _close_viewer(viewer, chrome)
+
+
+def test_screencast_masks_inflight_screenshot_and_acks_frames_during_blind_fill():
+    with _cdp_bridge() as (state, viewer, chrome):
+        _attach_page(chrome, [], "created")
+        pending = chrome.receive()
+        assert pending["method"] == "Page.captureScreenshot"
+        state.set_vault_filled_state("cell-01", epoch=1, unsubmitted=True)
+        masked = {"type": "masked", "reason": "vault_filled_unsubmitted", "epoch": 1, "interactive": False}
+        chrome.send(id=pending["id"], sessionId="attached", result={"data": "blocked"})
+        assert viewer.receive() == masked
+        chrome.send(method="Page.screencastFrame", sessionId="attached", params={"sessionId": 15, "data": "blocked"})
+        assert chrome.command("Page.screencastFrameAck") == {"sessionId": 15}
+        assert viewer.receive() == masked
+        state.set_vault_filled_state("cell-01", epoch=1, unsubmitted=False)
+        assert chrome.command("Page.captureScreenshot", data="cleared") == {"format": "jpeg", "quality": 75}
+        assert viewer.receive()["data"] == "cleared"
+        _close_viewer(viewer, chrome)
+
+
+def test_screencast_open_while_masked_skips_capture_and_rejects_unmasked_client_frames():
+    with _cdp_bridge() as (state, viewer, chrome):
+        state.set_vault_filled_state("cell-01", epoch=1, unsubmitted=True)
+        _attach_page(chrome, [{"type": "page", "targetId": "empty", "url": "about:blank"}], "empty")
+        assert viewer.receive() == {
+            "type": "masked", "reason": "vault_filled_unsubmitted", "interactive": False, "epoch": 1,
+        }
+        viewer.sock.sendall(_frame(b'{}', masked=False))
+        assert viewer.receive_frame(opcode=8) == (1002).to_bytes(2, "big")
+        assert chrome.command("Page.stopScreencast") == {}
+
+
+def test_screencast_idle_page_receives_lease_changes_and_discards_late_snapshot():
+    with _cdp_bridge() as (state, viewer, chrome):
+        _attach_page(chrome, [{"type": "page", "targetId": "page", "url": "https://app.example/"}], "page")
+        capture = chrome.receive()
+        assert capture["method"] == "Page.captureScreenshot"
+        chrome.send(method="Page.screencastFrame", sessionId="attached", params={"sessionId": 2, "data": "fresh"})
+        assert chrome.command("Page.screencastFrameAck") == {"sessionId": 2}
+        chrome.send(id=capture["id"], sessionId="attached", result={"data": "stale"})
+        assert viewer.receive()["data"] == "fresh"
+        state.takeover("cell-01")
+        meta = viewer.receive()
+        assert meta["type"] == "meta" and meta["interactive"] is True and meta["epoch"] == 2
+        state.handback("cell-01")
+        meta = viewer.receive()
+        assert meta["type"] == "meta" and meta["interactive"] is False and meta["epoch"] == 3
+        _close_viewer(viewer, chrome)
 
 
 def test_open_cell_nav_failure_rollback_preserves_concurrent_human_takeover(tmp_path: Path) -> None:

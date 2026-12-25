@@ -153,6 +153,14 @@ def _resolve_vault_admin_token(explicit_token: str | None) -> str:
     )
 
 
+def _forwarded_headers(handler: BaseHTTPRequestHandler) -> dict[str, str]:
+    host = (handler.headers.get("Host") or "").strip()
+    if not host:
+        return {}
+    proto = (handler.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip().lower()
+    return {"X-Forwarded-Host": host, "X-Forwarded-Proto": proto}
+
+
 def _tunnel_ws_upstream(
     handler: BaseHTTPRequestHandler,
     *,
@@ -181,15 +189,20 @@ def _tunnel_ws_upstream(
             req_lines.append(f"Authorization: Bearer {bearer_token}")
         for k, v in handler.headers.items():
             kl = k.lower()
-            if kl in ("host", "authorization"):
+            if kl in ("host", "authorization", "x-forwarded-host", "x-forwarded-proto"):
                 continue
             req_lines.append(f"{k}: {v}")
-        req_lines.append("\r\n")
-        upstream_sock.sendall("\r\n".join(req_lines).encode("iso-8859-1", errors="ignore"))
+        req_lines.extend(f"{key}: {value}" for key, value in _forwarded_headers(handler).items())
+        upstream_sock.sendall(("\r\n".join(req_lines) + "\r\n\r\n").encode("iso-8859-1", errors="ignore"))
 
+        # HTTP 解析器可能已预读首帧，select 只能看到仍在内核缓冲区的字节。
         client_sock = handler.connection
-        upstream_sock.settimeout(None)
+        client_sock.setblocking(False)
+        buffered = handler.rfile.peek(1)
         client_sock.settimeout(None)
+        if buffered:
+            upstream_sock.sendall(handler.rfile.read(len(buffered)))
+        upstream_sock.settimeout(None)
         sockets = [client_sock, upstream_sock]
         while True:
             readable, _, errored = select.select(sockets, [], sockets, 30.0)
@@ -240,13 +253,7 @@ def _proxy_json_upstream(
         http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
     conn = conn_cls(host, port, timeout=timeout_s)
-    headers: dict[str, str] = {"Accept": handler.headers.get("Accept", "application/json")}
-    req_host = (handler.headers.get("Host") or "").strip()
-    if req_host:
-        headers["X-Forwarded-Host"] = req_host
-    fwd_proto = (handler.headers.get("X-Forwarded-Proto") or "").strip()
-    if fwd_proto:
-        headers["X-Forwarded-Proto"] = fwd_proto
+    headers = {"Accept": handler.headers.get("Accept", "application/json"), **_forwarded_headers(handler)}
     if body is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
         headers["Content-Length"] = str(len(body))
@@ -263,6 +270,8 @@ def _proxy_json_upstream(
         interactive_hdr = upstream.getheader("X-XMuse-Interactive")
         if interactive_hdr is not None:
             handler.send_header("X-XMuse-Interactive", interactive_hdr)
+        if upstream.status == 426 and upstream.getheader("Upgrade"):
+            handler.send_header("Upgrade", upstream.getheader("Upgrade"))
         handler.send_header("Content-Length", str(len(payload)))
         handler.end_headers()
         handler.wfile.write(payload)

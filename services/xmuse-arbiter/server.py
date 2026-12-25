@@ -13,7 +13,9 @@ Exposes:
 - POST /cells/<cell_id>/assert-agent           (fence Agent CDP action / screenshot by epoch & holder)
 - POST /cells/<cell_id>/vault-filled           (toggle vault_filled_unsubmitted)
 - PATCH /cells/<cell_id>/metadata              (update page url/title with epoch fence)
-- GET  /cells/<cell_id>/live[/*]               (reverse proxy Steel live-view forcing interactive=false|true)
+- GET  /cells/<cell_id>/live                   (self-hosted viewer)
+- GET  /cells/<cell_id>/live/ws                (lease-gated CDP screencast)
+- GET  /cells/<cell_id>/live-ws or /live/*     (legacy Steel proxy)
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from __future__ import annotations
 import hmac
 import http.client
 import importlib.util
-import ipaddress
 import json
 import os
 import re
@@ -38,21 +39,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-def _load_lease_module() -> Any:
-    mod_name = "xmuse_arbiter_lease"
+def _load_arbiter_module(name: str) -> Any:
+    mod_name = f"xmuse_arbiter_{name}"
     if mod_name in sys.modules:
         return sys.modules[mod_name]
-    lease_path = Path(__file__).resolve().parent / "lease.py"
-    spec = importlib.util.spec_from_file_location(mod_name, lease_path)
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(mod_name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load arbiter lease module from {lease_path}")
+        raise RuntimeError(f"Unable to load arbiter module from {path}")
     mod = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-_lease_mod = _load_lease_module()
+_lease_mod = _load_arbiter_module("lease")
+_screencast = _load_arbiter_module("screencast")
 ArbiterError = _lease_mod.ArbiterError
 ArbiterState = _lease_mod.ArbiterState
 CellUnavailableError = _lease_mod.CellUnavailableError
@@ -61,19 +63,6 @@ NavigationFailedError = _lease_mod.NavigationFailedError
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 _ABS_CAST_WS_RE = re.compile(r"""wss?://[^"'`\s<>]+/v1/sessions/cast""")
 _REL_CAST_PATH_RE = re.compile(r"""(?<!/live)/v1/sessions/cast""")
-
-
-def _devtools_request(url: str, *, method: str = "GET") -> urllib.request.Request:
-    req = urllib.request.Request(url, method=method)
-    parts = urllib.parse.urlsplit(url)
-    if parts.hostname and parts.hostname != "localhost":
-        try:
-            ipaddress.ip_address(parts.hostname)
-        except ValueError:
-            # Chromium accepts only localhost or a literal IP in the DevTools Host header.
-            port = parts.port or (443 if parts.scheme == "https" else 80)
-            req.add_header("Host", f"localhost:{port}")
-    return req
 
 
 def probe_steel_cell_ready(api_url: str, cdp_url: str, *, timeout_s: float = 2.0) -> None:
@@ -85,7 +74,7 @@ def probe_steel_cell_ready(api_url: str, cdp_url: str, *, timeout_s: float = 2.0
     last_err: Exception | None = None
     for url in probes:
         try:
-            req = url if url == health_url else _devtools_request(url)
+            req = url if url == health_url else _screencast.devtools_request(url)
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                 if 200 <= resp.status < 400:
                     return
@@ -107,7 +96,7 @@ def navigate_steel_cell_cdp(
     encoded = urllib.parse.quote(target_url, safe=":/?&=%#+-_.~")
     try:
         base = devtools_http_url or _lease_mod.devtools_http_url_from_cdp(cdp_url)
-        req = _devtools_request(f"{base.rstrip('/')}/json/new?{encoded}", method="PUT")
+        req = _screencast.devtools_request(f"{base.rstrip('/')}/json/new?{encoded}", method="PUT")
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             if resp.status >= 400:
                 raise NavigationFailedError(
@@ -186,13 +175,15 @@ def _tunnel_websocket_upgrade(
             if kl in ("host", "authorization"):
                 continue
             req_lines.append(f"{k}: {v}")
-        req_lines.append("\r\n")
-        upstream_sock.sendall("\r\n".join(req_lines).encode("iso-8859-1", errors="ignore"))
+        upstream_sock.sendall(("\r\n".join(req_lines) + "\r\n\r\n").encode("iso-8859-1", errors="ignore"))
 
-        # Relay handshake + bidirectional frames until either side closes.
+        # 切换到原始 socket 前先转发 HTTP 解析器预读的字节。
         client_sock = handler.connection
-        upstream_sock.settimeout(None)
+        buffered = _screencast.take_buffered(client_sock, handler.rfile)
+        if buffered:
+            upstream_sock.sendall(buffered)
         client_sock.settimeout(None)
+        upstream_sock.settimeout(None)
         sockets = [client_sock, upstream_sock]
         while True:
             readable, _, errored = select.select(sockets, [], sockets, 30.0)
@@ -254,7 +245,7 @@ def _proxy_live_view(
     interactive: bool,
 ) -> None:
     """Reverse-proxy Steel Browser live-view HTML/assets and WebSocket `/v1/sessions/cast`."""
-    upstream_path = subpath if subpath else "/v1/sessions/debug"
+    upstream_path = subpath
     if enforced_query:
         upstream_path = f"{upstream_path}?{enforced_query}"
 
@@ -342,6 +333,8 @@ def create_arbiter_server(
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            if status == HTTPStatus.UPGRADE_REQUIRED:
+                self.send_header("Upgrade", "websocket")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
@@ -377,6 +370,35 @@ def create_arbiter_server(
                 return False
             return True
 
+        def _live_view(self, parts: list[str], query: str) -> None:
+            cell_id = parts[1]
+            cell = arbiter.get_cell(cell_id)
+            if parts[2:] == ["live"]:
+                body = _screencast.render_live_player_html(cell, _resolve_public_ws_origin(self)).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-XMuse-Interactive", str(cell["interactive"]).lower())
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parts[2:] == ["live", "ws"]:
+                if self.headers.get("Upgrade", "").strip().lower() != "websocket":
+                    self._send_json(HTTPStatus.UPGRADE_REQUIRED, {"error": "websocket_required"})
+                    return
+                _screencast.serve_cdp_screencast_ws(self, arbiter, cell)
+                return
+
+            _proxy_live_view(
+                self,
+                cell_id=cell_id,
+                upstream_base=arbiter.get_upstream_api_url(cell_id),
+                subpath="/" + "/".join(parts[3:]) if len(parts) > 3 else "/v1/sessions/cast",
+                enforced_query=arbiter.enforce_live_query_interactive(cell_id, query),
+                interactive=cell["interactive"],
+            )
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
@@ -407,22 +429,7 @@ def create_arbiter_server(
                     self._send_json(200, arbiter.get_cell(parts[1]))
                     return
                 if len(parts) >= 3 and parts[0] == "cells" and parts[2] in ("live", "live-ws"):
-                    cell_id = parts[1]
-                    cell = arbiter.get_cell(cell_id)
-                    upstream = arbiter.get_upstream_api_url(cell_id)
-                    if parts[2] == "live-ws":
-                        subpath = "/" + "/".join(parts[3:]) if len(parts) > 3 else "/v1/sessions/cast"
-                    else:
-                        subpath = "/" + "/".join(parts[3:]) if len(parts) > 3 else ""
-                    enforced_q = arbiter.enforce_live_query_interactive(cell_id, parsed.query)
-                    _proxy_live_view(
-                        self,
-                        cell_id=cell_id,
-                        upstream_base=upstream,
-                        subpath=subpath,
-                        enforced_query=enforced_q,
-                        interactive=bool(cell["interactive"]),
-                    )
+                    self._live_view(parts, parsed.query)
                     return
             except ArbiterError as exc:
                 self._send_json(exc.status_code, exc.to_dict())
