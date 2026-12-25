@@ -26,6 +26,14 @@ platforms:
     extra:
       dm_policy: pairing
       group_policy: allowlist
+  # email:
+  #   # Optional Gmail XOAUTH2 + IMAP IDLE integration backed by XMuse Vault (zero plaintext in config).
+  #   # Leave EMAIL_VAULT_CARD_ID unset in deploy/.env to keep email platform silently idle (same as qqbot).
+  #   # Configure an `oauth` card in the Web Vault UI (Gmail OAuth preset) and set EMAIL_AUTH_MODE=xoauth2,
+  #   # EMAIL_ADDRESS, EMAIL_VAULT_CARD_ID, and EMAIL_ALLOWED_USERS in deploy/.env.
+  #   extra:
+  #     auth_mode: xoauth2
+  #     use_idle: true
 
 vault:
   # I2: Enable XMuse Credential Card Vault plugin login backend (out-of-band 3-state approval).

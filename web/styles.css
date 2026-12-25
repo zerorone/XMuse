@@ -1178,6 +1178,29 @@ body {
   gap: 12px;
 }
 
+.vault-oauth-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vault-oauth-preset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: rgba(234, 247, 229, 0.56);
+  border: 1px solid var(--hairline);
+}
+
+.vault-oauth-preset-hint {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
 .vault-field {
   display: flex;
   flex-direction: column;

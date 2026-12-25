@@ -386,8 +386,18 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
     checks = [
         (
             repo_root / "docker" / "hermes-core" / "Dockerfile",
+            "HERMES_REPO",
+            upstreams.get("hermes_agent", {}).get("repo"),
+        ),
+        (
+            repo_root / "docker" / "hermes-core" / "Dockerfile",
             "HERMES_REF",
             upstreams.get("hermes_agent", {}).get("ref"),
+        ),
+        (
+            repo_root / "docker" / "gbrain" / "Dockerfile",
+            "GBRAIN_REPO",
+            upstreams.get("gbrain", {}).get("repo"),
         ),
         (
             repo_root / "docker" / "gbrain" / "Dockerfile",

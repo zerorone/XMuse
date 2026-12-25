@@ -170,6 +170,35 @@
                 </label>
               </div>
 
+              <div class="vault-oauth-section hidden" id="vault-oauth-fields">
+                <div class="vault-oauth-preset-bar">
+                  <span class="vault-oauth-preset-hint">OAuth 凭据将以 JSON 加密落盘，仅在隔离代理内瞬时换取短期 Access Token。</span>
+                  <button type="button" id="vault-gmail-preset-btn" class="pill-btn pill-subtle vault-mini-btn">填入 Gmail OAuth 预设</button>
+                </div>
+                <div class="vault-form-grid">
+                  <label class="vault-field">
+                    <span class="vault-field-label">邮箱地址（email_address，可选）</span>
+                    <input type="email" id="vault-oauth-email" class="vault-input" placeholder="you@gmail.com" />
+                  </label>
+                  <label class="vault-field">
+                    <span class="vault-field-label">OAuth Client ID</span>
+                    <input type="text" id="vault-oauth-client-id" class="vault-input mono" placeholder="123456.apps.googleusercontent.com" />
+                  </label>
+                  <label class="vault-field">
+                    <span class="vault-field-label">Client Secret（加密落盘，保存后永不回显）</span>
+                    <input type="password" id="vault-oauth-client-secret" class="vault-input" autocomplete="new-password" placeholder="输入 OAuth Client Secret" />
+                  </label>
+                  <label class="vault-field">
+                    <span class="vault-field-label">Refresh Token（加密落盘，保存后永不回显）</span>
+                    <input type="password" id="vault-oauth-refresh-token" class="vault-input" autocomplete="new-password" placeholder="输入 OAuth Refresh Token" />
+                  </label>
+                  <label class="vault-field">
+                    <span class="vault-field-label">Token URI</span>
+                    <input type="url" id="vault-oauth-token-uri" class="vault-input mono" value="https://oauth2.googleapis.com/token" placeholder="https://oauth2.googleapis.com/token" />
+                  </label>
+                </div>
+              </div>
+
               <div class="vault-form-actions">
                 <span class="vault-form-note">主密钥仅驻留隔离代理进程，Web 与模型均无法读取明文。</span>
                 <div class="vault-form-btn-group">

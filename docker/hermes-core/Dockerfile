@@ -1,6 +1,7 @@
 FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
-ARG HERMES_REF=789b19489a7006db4804c1f92ba24b3995e10291
+ARG HERMES_REPO=zerorone/hermes-agent
+ARG HERMES_REF=0e1771540f963b22b9461432bab426c00d7515c6
 
 LABEL org.opencontainers.image.title="XMuse Core (Hermes Agent)" \
       org.opencontainers.image.source="https://github.com/zerorone/XMuse" \
@@ -24,7 +25,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
-    curl -fsSL "https://github.com/NousResearch/hermes-agent/archive/${HERMES_REF}.tar.gz" \
+    curl -fsSL "https://github.com/${HERMES_REPO}/archive/${HERMES_REF}.tar.gz" \
       | tar -xz --strip-components=1 -C /opt/hermes && \
     cd /opt/hermes && \
     python3 -m pm.build_env \
@@ -78,6 +79,8 @@ assert isinstance(backend, LoginBackend); \
 assert static_name(backend) == 'xmuse_vault'; \
 wrapped = PluginLoginBackend(static_name(backend), backend); \
 assert wrapped.prefix == 'xmuse_vault:'; \
+from plugins.platforms.email import xoauth2 as _email_xoauth2; \
+assert callable(_email_xoauth2.fetch_vault_access_token) and callable(_email_xoauth2.resolve_egress_proxy_url); \
 pspec = importlib.util.spec_from_file_location('xmuse_token_proxy_server', '/opt/xmuse/token-proxy/server.py'); \
 proxy_server = importlib.util.module_from_spec(pspec); pspec.loader.exec_module(proxy_server); \
 assert callable(proxy_server.build_app_from_env); \

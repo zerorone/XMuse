@@ -128,11 +128,11 @@ def _make_valid_repo(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (tmp_path / "docker" / "hermes-core" / "Dockerfile").write_text(
-        f"FROM python:3.14-slim\nARG HERMES_REF={VALID_SHA_A}\n",
+        f"FROM python:3.14-slim\nARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\n",
         encoding="utf-8",
     )
     (tmp_path / "docker" / "gbrain" / "Dockerfile").write_text(
-        f"FROM oven/bun:1.4.4-slim\nARG GBRAIN_REF={VALID_SHA_B}\n",
+        f"FROM oven/bun:1.4.4-slim\nARG GBRAIN_REPO=garrytan/gbrain\nARG GBRAIN_REF={VALID_SHA_B}\n",
         encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(

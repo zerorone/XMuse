@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   APPROVAL_DECISION_BUTTONS,
+  GMAIL_OAUTH_PRESET,
   buildCardCreatePayload,
   buildCardUpdatePayload,
   createVaultController,
@@ -207,4 +208,123 @@ test("createVaultController prevents stale poll resurrection and surfaces poll f
   assert.equal(ctrl.state.pendingApprovals[0].approval_id, "apr_slow_2");
   assert.equal(errorBanner.textContent, "");
   assert.equal(classSet.has("hidden"), true);
+});
+
+test("OAuth card payload serializes structured JSON, preserves blank edit, and Gmail preset fills defaults", () => {
+  const secretVal = ["xmuse", "clsec", "0".repeat(12)].join("-");
+  const refreshVal = ["xmuse", "reftok", "0".repeat(12)].join("-");
+
+  const created = buildCardCreatePayload({
+    name: "Gmail OAuth",
+    kind: "oauth",
+    originsText: GMAIL_OAUTH_PRESET.origin,
+    oauth: {
+      email_address: "owner@gmail.com",
+      client_id: "12345.apps.googleusercontent.com",
+      client_secret: secretVal,
+      refresh_token: refreshVal,
+      token_uri: "",
+    },
+  });
+  assert.equal(created.kind, "oauth");
+  assert.deepEqual(created.origin_patterns, [GMAIL_OAUTH_PRESET.origin]);
+  const parsed = JSON.parse(created.token_key);
+  assert.deepEqual(parsed, {
+    client_id: "12345.apps.googleusercontent.com",
+    client_secret: secretVal,
+    refresh_token: refreshVal,
+    token_uri: GMAIL_OAUTH_PRESET.token_uri,
+    email_address: "owner@gmail.com",
+  });
+
+  // Incomplete structured OAuth fields must fail closed.
+  assert.throws(
+    () =>
+      buildCardCreatePayload({
+        name: "Incomplete OAuth",
+        kind: "oauth",
+        originsText: GMAIL_OAUTH_PRESET.origin,
+        oauth: { client_id: "only-id" },
+      }),
+    /Client ID/,
+  );
+
+  // Edit with all OAuth secret fields blank preserves existing ciphertext (omits token_key).
+  const blankEdit = buildCardUpdatePayload({
+    name: "Gmail OAuth Renamed",
+    kind: "oauth",
+    originsText: GMAIL_OAUTH_PRESET.origin,
+    oauth: {
+      email_address: "",
+      client_id: "",
+      client_secret: "",
+      refresh_token: "",
+      token_uri: GMAIL_OAUTH_PRESET.token_uri,
+    },
+  });
+  assert.deepEqual(blankEdit, {
+    name: "Gmail OAuth Renamed",
+    origin_patterns: [GMAIL_OAUTH_PRESET.origin],
+  });
+  assert.equal("token_key" in blankEdit, false);
+
+  // Partial OAuth secret fields on edit must be rejected.
+  assert.throws(
+    () =>
+      buildCardUpdatePayload({
+        name: "Gmail OAuth Partial",
+        kind: "oauth",
+        originsText: GMAIL_OAUTH_PRESET.origin,
+        oauth: {
+          client_id: "12345.apps.googleusercontent.com",
+          client_secret: "",
+          refresh_token: "",
+        },
+      }),
+    /同时填写/,
+  );
+
+  // Gmail preset button fills origin, name suggestion, token_uri, and shows oauth section.
+  const makeClassList = (initial = []) => {
+    const s = new Set(initial);
+    return {
+      set: s,
+      add: (c) => s.add(c),
+      remove: (c) => s.delete(c),
+      toggle: (c, f) => (f ? s.add(c) : s.delete(c)),
+    };
+  };
+  const loginFields = { classList: makeClassList() };
+  const tokenFields = { classList: makeClassList(["hidden"]) };
+  const oauthFields = { classList: makeClassList(["hidden"]) };
+  const nameInput = { value: "" };
+  const kindSelect = { value: "login", disabled: false };
+  const originsInput = { value: "" };
+  const oauthTokenUriInput = { value: "" };
+  let toastMsg = "";
+  const ctrl = createVaultController({
+    client: {},
+    elements: {
+      loginFields,
+      tokenFields,
+      oauthFields,
+      nameInput,
+      kindSelect,
+      originsInput,
+      oauthTokenUriInput,
+    },
+    onToast: (m) => {
+      toastMsg = m;
+    },
+  });
+
+  ctrl.applyGmailPreset();
+  assert.equal(kindSelect.value, "oauth");
+  assert.equal(nameInput.value, "Gmail OAuth");
+  assert.equal(originsInput.value, "https://oauth2.googleapis.com/token");
+  assert.equal(oauthTokenUriInput.value, "https://oauth2.googleapis.com/token");
+  assert.equal(loginFields.classList.set.has("hidden"), true);
+  assert.equal(tokenFields.classList.set.has("hidden"), true);
+  assert.equal(oauthFields.classList.set.has("hidden"), false);
+  assert.match(toastMsg, /Gmail OAuth/);
 });

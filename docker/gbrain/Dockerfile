@@ -1,5 +1,6 @@
 FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
+ARG GBRAIN_REPO=zerorone/gbrain
 ARG GBRAIN_REF=aa9f1384a6ea3c8cff36b2b1fa886df7a7e70416
 
 LABEL org.opencontainers.image.title="XMuse GBrain Daemon" \
@@ -17,7 +18,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /opt/gbrain /data/gbrain && \
-    curl -fsSL "https://github.com/garrytan/gbrain/archive/${GBRAIN_REF}.tar.gz" \
+    curl -fsSL "https://github.com/${GBRAIN_REPO}/archive/${GBRAIN_REF}.tar.gz" \
       | tar -xz --strip-components=1 -C /opt/gbrain
 
 WORKDIR /opt/gbrain

@@ -459,3 +459,215 @@ def test_compose_isolation_and_entrypoint_vault_upgrade(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     upgraded = yaml.load(legacy_cfg.read_text(encoding="utf-8"))
     assert upgraded["vault"]["xmuse_vault"]["enabled"] is True
+
+
+def test_oauth_access_token_endpoint_enforces_approval_kind_origin_and_never_leaks_secrets(
+    tmp_path: Path,
+) -> None:
+    received_forms: list[dict[str, list[str]]] = []
+    minted_token = _dyn_secret("oatok")
+    client_secret = _dyn_secret("clsec")
+    refresh_token = _dyn_secret("reftok")
+
+    class OAuthMockHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+            received_forms.append(urllib.parse.parse_qs(raw))
+            resp = json.dumps(
+                {
+                    "access_token": minted_token,
+                    "token_type": "Bearer",
+                    "expires_in": 3599,
+                    "scope": "https://mail.google.com/",
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    oauth_srv = ThreadingHTTPServer(("127.0.0.1", 0), OAuthMockHandler)
+    threading.Thread(target=oauth_srv.serve_forever, daemon=True).start()
+    proxy_srv, web_srv, repo, proxy_url, web_url, caller_token, admin_token = _start_proxy_and_web(
+        tmp_path, allow_private_targets=True
+    )
+    try:
+        token_url = f"http://127.0.0.1:{oauth_srv.server_port}/token"
+        oauth_json = json.dumps(
+            {
+                "client_id": "xmuse-gmail-client.apps.googleusercontent.com",
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "token_uri": token_url,
+                "email_address": "owner@example.com",
+            }
+        )
+        st_c, created = _http_json(
+            f"{web_url}/api/vault/cards",
+            method="POST",
+            body={
+                "name": "Gmail OAuth",
+                "kind": "oauth",
+                "origin_patterns": [token_url],
+                "token_key": oauth_json,
+            },
+        )
+        assert st_c == 201
+        card_id = created["card"]["card_id"]
+
+        # Unauthenticated request -> 401.
+        st_unauth, _ = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            body={"card_id": card_id, "action": "gmail_imap_connect", "target_url": token_url},
+        )
+        assert st_unauth == 401
+
+        # Cron without permanent grant -> Fail-Closed 403.
+        st_cron, cron_err = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            token=caller_token,
+            body={
+                "card_id": card_id,
+                "action": "gmail_imap_connect",
+                "target_url": token_url,
+                "is_cron": True,
+            },
+        )
+        assert st_cron == 403
+        assert cron_err["reason"] == "cron_denied"
+        assert len(received_forms) == 0
+
+        # Origin mismatch -> 403 without hitting token endpoint.
+        st_orig, orig_err = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            token=caller_token,
+            body={
+                "card_id": card_id,
+                "action": "gmail_imap_connect",
+                "target_url": "https://evil.example/token",
+            },
+        )
+        assert st_orig == 403
+        assert orig_err["reason"] == "origin_mismatch"
+
+        # Non-oauth card -> 403 invalid_card_kind.
+        st_api, api_card = _http_json(
+            f"{web_url}/api/vault/cards",
+            method="POST",
+            body={
+                "name": "Not OAuth",
+                "kind": "api_token",
+                "origin_patterns": [token_url],
+                "token_key": _dyn_secret("notoauth"),
+            },
+        )
+        assert st_api == 201
+        st_kind, kind_err = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            token=caller_token,
+            body={
+                "card_id": api_card["card"]["card_id"],
+                "action": "gmail_imap_connect",
+                "target_url": token_url,
+            },
+        )
+        assert st_kind == 403
+        assert kind_err["reason"] == "invalid_card_kind"
+
+        # Approve permanently -> mints access_token; client_secret/refresh_token NEVER returned.
+        result_box: dict[str, Any] = {}
+
+        def _call_mint() -> None:
+            st, body = _http_json(
+                f"{proxy_url}/internal/vault/oauth/access-token",
+                method="POST",
+                token=caller_token,
+                body={
+                    "card_id": card_id,
+                    "action": "gmail_imap_connect",
+                    "target_url": token_url,
+                },
+            )
+            result_box["status"] = st
+            result_box["body"] = body
+
+        th = threading.Thread(target=_call_mint, daemon=True)
+        th.start()
+        deadline = time.monotonic() + 3.0
+        approval_id = None
+        while time.monotonic() < deadline:
+            st_p, pending = _http_json(f"{web_url}/api/vault/approvals/pending")
+            if st_p == 200 and pending.get("approvals"):
+                approval_id = pending["approvals"][0]["approval_id"]
+                break
+            time.sleep(0.05)
+        assert approval_id is not None
+
+        st_d, _ = _http_json(
+            f"{web_url}/api/vault/approvals/{approval_id}/decide",
+            method="POST",
+            body={"decision": "permanent"},
+        )
+        assert st_d == 200
+        th.join(timeout=5.0)
+        assert result_box["status"] == 200
+        body = result_box["body"]
+        assert body["access_token"] == minted_token
+        assert body["token_type"] == "Bearer"
+        assert body["expires_in"] == 3599
+        assert body["email_address"] == "owner@example.com"
+        assert body["scope"] == "https://mail.google.com/"
+        serialized = json.dumps(body)
+        assert client_secret not in serialized
+        assert refresh_token not in serialized
+        assert "client_secret" not in body
+        assert "refresh_token" not in body
+        assert len(received_forms) == 1
+        assert received_forms[0]["grant_type"] == ["refresh_token"]
+
+        # Subsequent call with permanent grant auto-passes even with is_cron=True.
+        st_auto, auto_body = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            token=caller_token,
+            body={
+                "card_id": card_id,
+                "action": "gmail_imap_connect",
+                "target_url": token_url,
+                "is_cron": True,
+            },
+        )
+        assert st_auto == 200
+        assert auto_body["access_token"] == minted_token
+
+        # Invalid egress_proxy_url scheme -> 400 bad_request.
+        st_bad_proxy, bad_proxy_err = _http_json(
+            f"{proxy_url}/internal/vault/oauth/access-token",
+            method="POST",
+            token=caller_token,
+            body={
+                "card_id": card_id,
+                "action": "gmail_imap_connect",
+                "target_url": token_url,
+                "egress_proxy_url": "socks5://127.0.0.1:18001",
+            },
+        )
+        assert st_bad_proxy == 400
+        assert bad_proxy_err["error"] == "bad_request"
+    finally:
+        oauth_srv.shutdown()
+        oauth_srv.server_close()
+        proxy_srv.shutdown()
+        proxy_srv.server_close()
+        web_srv.shutdown()
+        web_srv.server_close()
+        repo.close()

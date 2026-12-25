@@ -14,6 +14,12 @@ export const APPROVAL_DECISION_BUTTONS = Object.freeze([
   Object.freeze({ decision: "deny", label: "拒绝", variant: "deny" }),
 ]);
 
+export const GMAIL_OAUTH_PRESET = Object.freeze({
+  name: "Gmail OAuth",
+  origin: "https://oauth2.googleapis.com/token",
+  token_uri: "https://oauth2.googleapis.com/token",
+});
+
 const CARD_KIND_LABELS = Object.freeze({
   login: "账号密码",
   api_token: "API Token",
@@ -49,6 +55,46 @@ export function parseOriginLines(rawText) {
     .filter(Boolean);
 }
 
+function serializeOAuthTokenKey(input, { allowEmpty = false } = {}) {
+  const oauth = input?.oauth || {};
+  const client_id = String(oauth.client_id ?? input?.oauth_client_id ?? "").trim();
+  const client_secret = String(oauth.client_secret ?? input?.oauth_client_secret ?? "").trim();
+  const refresh_token = String(oauth.refresh_token ?? input?.oauth_refresh_token ?? "").trim();
+  const email_address = String(oauth.email_address ?? input?.oauth_email ?? "").trim();
+  const token_uri = String(oauth.token_uri ?? input?.oauth_token_uri ?? "").trim();
+  const rawTokenKey = String(input?.token_key || "").trim();
+
+  const hasStructuredAny = Boolean(client_id || client_secret || refresh_token || email_address);
+  if (!hasStructuredAny) {
+    if (rawTokenKey) {
+      return rawTokenKey;
+    }
+    if (allowEmpty) {
+      return "";
+    }
+    throw new Error("OAuth 卡片必须填写 Client ID、Client Secret 与 Refresh Token");
+  }
+
+  if (!client_id || !client_secret || !refresh_token) {
+    throw new Error(
+      allowEmpty
+        ? "更新 OAuth 密钥时需同时填写 Client ID、Client Secret 与 Refresh Token（全部留空则保持原密文不变）"
+        : "OAuth 卡片必须填写 Client ID、Client Secret 与 Refresh Token",
+    );
+  }
+
+  const payload = {
+    client_id,
+    client_secret,
+    refresh_token,
+    token_uri: token_uri || GMAIL_OAUTH_PRESET.token_uri,
+  };
+  if (email_address) {
+    payload.email_address = email_address;
+  }
+  return JSON.stringify(payload);
+}
+
 export function buildCardCreatePayload(input) {
   const name = String(input?.name || "").trim();
   const kind = String(input?.kind || "login").trim();
@@ -79,6 +125,8 @@ export function buildCardCreatePayload(input) {
     if (username) payload.username = username;
     payload.password = password;
     if (totp_secret) payload.totp_secret = totp_secret;
+  } else if (kind === "oauth") {
+    payload.token_key = serializeOAuthTokenKey(input, { allowEmpty: false });
   } else {
     const token_key = String(input?.token_key || "");
     const header_template = String(input?.header_template || "").trim();
@@ -118,6 +166,9 @@ export function buildCardUpdatePayload(input) {
     if (username) payload.username = username;
     if (password.trim()) payload.password = password;
     if (totp_secret) payload.totp_secret = totp_secret;
+  } else if (kind === "oauth") {
+    const oauthJson = serializeOAuthTokenKey(input, { allowEmpty: true });
+    if (oauthJson) payload.token_key = oauthJson;
   } else {
     const token_key = String(input?.token_key || "");
     const header_template = String(input?.header_template || "").trim();
@@ -169,8 +220,28 @@ export function createVaultController({ client, elements, onToast }) {
   function syncFormKindFields() {
     const kind = elements.kindSelect?.value || "login";
     const isLogin = kind === "login";
+    const isOAuth = kind === "oauth";
+    const isToken = !isLogin && !isOAuth;
     elements.loginFields?.classList.toggle("hidden", !isLogin);
-    elements.tokenFields?.classList.toggle("hidden", isLogin);
+    elements.tokenFields?.classList.toggle("hidden", !isToken);
+    elements.oauthFields?.classList.toggle("hidden", !isOAuth);
+  }
+
+  function applyGmailPreset() {
+    if (elements.kindSelect && !elements.kindSelect.disabled) {
+      elements.kindSelect.value = "oauth";
+    }
+    if (elements.nameInput && !String(elements.nameInput.value || "").trim()) {
+      elements.nameInput.value = GMAIL_OAUTH_PRESET.name;
+    }
+    if (elements.originsInput) {
+      elements.originsInput.value = GMAIL_OAUTH_PRESET.origin;
+    }
+    if (elements.oauthTokenUriInput) {
+      elements.oauthTokenUriInput.value = GMAIL_OAUTH_PRESET.token_uri;
+    }
+    syncFormKindFields();
+    onToast?.("已填入 Gmail OAuth 预设，请补充邮箱与 OAuth 密钥");
   }
 
   function setTab(tab) {
@@ -545,6 +616,25 @@ export function createVaultController({ client, elements, onToast }) {
     if (elements.headerTemplateInput) {
       elements.headerTemplateInput.value = card.header_template || "Authorization: Bearer {token}";
     }
+    if (elements.oauthEmailInput) {
+      elements.oauthEmailInput.value = "";
+      elements.oauthEmailInput.placeholder = "留空保持原配置不变";
+    }
+    if (elements.oauthClientIdInput) {
+      elements.oauthClientIdInput.value = "";
+      elements.oauthClientIdInput.placeholder = "留空保持原密文不变";
+    }
+    if (elements.oauthClientSecretInput) {
+      elements.oauthClientSecretInput.value = "";
+      elements.oauthClientSecretInput.placeholder = "留空保持原密文不变";
+    }
+    if (elements.oauthRefreshTokenInput) {
+      elements.oauthRefreshTokenInput.value = "";
+      elements.oauthRefreshTokenInput.placeholder = "留空保持原密文不变";
+    }
+    if (elements.oauthTokenUriInput) {
+      elements.oauthTokenUriInput.value = GMAIL_OAUTH_PRESET.token_uri;
+    }
     if (elements.submitBtn) elements.submitBtn.textContent = "保存修改";
     elements.cancelEditBtn?.classList.remove("hidden");
     syncFormKindFields();
@@ -557,6 +647,11 @@ export function createVaultController({ client, elements, onToast }) {
     if (elements.passwordInput) elements.passwordInput.placeholder = "输入密码";
     if (elements.totpInput) elements.totpInput.placeholder = "可选，用于 2FA 盲填";
     if (elements.tokenInput) elements.tokenInput.placeholder = "输入 Token 或密钥";
+    if (elements.oauthEmailInput) elements.oauthEmailInput.placeholder = "you@gmail.com";
+    if (elements.oauthClientIdInput) elements.oauthClientIdInput.placeholder = "123456.apps.googleusercontent.com";
+    if (elements.oauthClientSecretInput) elements.oauthClientSecretInput.placeholder = "输入 OAuth Client Secret";
+    if (elements.oauthRefreshTokenInput) elements.oauthRefreshTokenInput.placeholder = "输入 OAuth Refresh Token";
+    if (elements.oauthTokenUriInput) elements.oauthTokenUriInput.value = GMAIL_OAUTH_PRESET.token_uri;
     if (elements.submitBtn) elements.submitBtn.textContent = "加密保存卡片";
     elements.cancelEditBtn?.classList.add("hidden");
     syncFormKindFields();
@@ -578,6 +673,13 @@ export function createVaultController({ client, elements, onToast }) {
         totp_secret: elements.totpInput?.value,
         token_key: elements.tokenInput?.value,
         header_template: elements.headerTemplateInput?.value,
+        oauth: {
+          email_address: elements.oauthEmailInput?.value,
+          client_id: elements.oauthClientIdInput?.value,
+          client_secret: elements.oauthClientSecretInput?.value,
+          refresh_token: elements.oauthRefreshTokenInput?.value,
+          token_uri: elements.oauthTokenUriInput?.value,
+        },
       };
       if (state.editingCardId) {
         const cardId = state.editingCardId;
@@ -702,6 +804,7 @@ export function createVaultController({ client, elements, onToast }) {
     elements.closeVaultBtn?.addEventListener("click", () => setOpen(false));
     elements.refreshVaultBtn?.addEventListener("click", () => void refreshAll());
     elements.kindSelect?.addEventListener("change", syncFormKindFields);
+    elements.gmailPresetBtn?.addEventListener("click", applyGmailPreset);
     elements.createForm?.addEventListener("submit", (e) => void handleCreateCard(e));
     elements.cancelEditBtn?.addEventListener("click", () => cancelEditCard());
     for (const btn of elements.tabButtons || []) {
@@ -716,6 +819,7 @@ export function createVaultController({ client, elements, onToast }) {
     bindEvents,
     setOpen,
     setTab,
+    applyGmailPreset,
     startEditCard,
     cancelEditCard,
     refreshAll,

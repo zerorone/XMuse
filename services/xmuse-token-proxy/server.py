@@ -385,6 +385,202 @@ class TokenProxyApp:
             "redacted": True,
         }
 
+    def mint_oauth_access_token(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Mint a short-lived OAuth2 access_token strictly in-process after 3-state approval.
+
+        client_secret and refresh_token are decrypted only within this scope, never returned,
+        and redacted from any upstream error messages.
+        """
+        crypto_mod = self.mods["crypto"]
+        approvals_mod = self.mods["approvals"]
+        redaction_mod = self.mods["redaction"]
+
+        card_id = str(payload.get("card_id") or "").strip()
+        action = str(payload.get("action") or "oauth_token_refresh").strip() or "oauth_token_refresh"
+        explicit_target_url = str(payload.get("target_url") or "").strip()
+        target_url = explicit_target_url or "https://oauth2.googleapis.com/token"
+        is_cron = bool(payload.get("is_cron", False))
+        cell_id = payload.get("cell_id")
+        egress_proxy_url = str(payload.get("egress_proxy_url") or "").strip()
+
+        if not card_id:
+            raise ValueError("card_id is required")
+        if egress_proxy_url:
+            if "\r" in egress_proxy_url or "\n" in egress_proxy_url:
+                raise ValueError("invalid egress_proxy_url")
+            parsed_proxy = urllib.parse.urlsplit(egress_proxy_url)
+            if parsed_proxy.scheme not in ("http", "https") or not parsed_proxy.hostname:
+                raise ValueError("egress_proxy_url must be a valid http(s) URL")
+
+        card = self.store.get_card_meta(card_id)
+        if card is None:
+            raise approvals_mod.VaultApprovalDeniedError("card_not_found", f"Card {card_id!r} not found.")
+        if card.kind != "oauth":
+            raise approvals_mod.VaultApprovalDeniedError(
+                "invalid_card_kind",
+                f"Card {card.name!r} has kind {card.kind!r}; /internal/vault/oauth/access-token requires kind='oauth'.",
+                card_id=card_id,
+            )
+
+        origin = crypto_mod.extract_origin(target_url)
+        if not crypto_mod.url_matches_any_pattern(target_url, card.origin_patterns):
+            self.store.record_audit(
+                card_id=card_id,
+                origin=origin,
+                action=action,
+                cell_id=cell_id,
+                decision="deny",
+                outcome="origin_mismatch",
+            )
+            raise approvals_mod.VaultApprovalDeniedError(
+                "origin_mismatch",
+                f"Target URL {target_url!r} does not match allowed origins for OAuth card {card.name!r}.",
+                card_id=card_id,
+                origin=origin,
+            )
+
+        _check_ssrf_target(target_url, allow_private_targets=self.allow_private_targets, crypto_mod=crypto_mod)
+
+        lease = self.broker.request_lease(
+            card_id=card_id,
+            target_url=target_url,
+            action=action,
+            is_cron=is_cron,
+            cell_id=cell_id,
+        )
+        self.broker.consume_lease(
+            lease.lease_id,
+            card_id=card_id,
+            origin=origin,
+            action=action,
+        )
+
+        secret_fields = self.store.decrypt_secret_fields(card_id)
+        raw_token_key = secret_fields.get("token_key") or ""
+        oauth_cfg: dict[str, Any] = {}
+        client_id = ""
+        client_secret = ""
+        refresh_token = ""
+        email_address = ""
+        form_bytes = b""
+        local_redactor = redaction_mod.VaultRedactor()
+        try:
+            try:
+                parsed = json.loads(raw_token_key)
+            except Exception as exc:
+                raise ValueError("OAuth card token_key must be a valid JSON object") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("OAuth card token_key must be a JSON object")
+            oauth_cfg = parsed
+
+            client_id = str(oauth_cfg.get("client_id") or "").strip()
+            client_secret = str(oauth_cfg.get("client_secret") or "").strip()
+            refresh_token = str(oauth_cfg.get("refresh_token") or "").strip()
+            email_address = str(oauth_cfg.get("email_address") or "").strip()
+            card_token_uri = str(oauth_cfg.get("token_uri") or "").strip()
+            if not client_id or not client_secret or not refresh_token:
+                raise ValueError("OAuth card JSON requires non-empty client_id, client_secret, and refresh_token")
+
+            local_redactor.register(client_secret)
+            local_redactor.register(refresh_token)
+
+            effective_url = target_url
+            if not explicit_target_url and card_token_uri and card_token_uri != target_url:
+                if not crypto_mod.url_matches_any_pattern(card_token_uri, card.origin_patterns):
+                    raise approvals_mod.VaultApprovalDeniedError(
+                        "origin_mismatch",
+                        "Card token_uri does not match allowed origins.",
+                        card_id=card_id,
+                        origin=crypto_mod.extract_origin(card_token_uri),
+                    )
+                _check_ssrf_target(
+                    card_token_uri,
+                    allow_private_targets=self.allow_private_targets,
+                    crypto_mod=crypto_mod,
+                )
+                effective_url = card_token_uri
+
+            form_bytes = urllib.parse.urlencode(
+                {
+                    "grant_type": "refresh_token",
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh_token,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                effective_url,
+                data=form_bytes,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            effective_proxy = egress_proxy_url or self.upstream_proxy_url
+            handlers: list[Any] = [_NoRedirectHandler()]
+            if effective_proxy:
+                # Set proxy directly on Request so explicit egress_proxy_url is honored even when
+                # macOS/system no_proxy or loopback bypass rules would otherwise skip ProxyHandler.
+                parsed_eff = urllib.parse.urlsplit(effective_proxy)
+                proxy_host_port = parsed_eff.netloc
+                req.set_proxy(proxy_host_port, parsed_eff.scheme)
+                handlers.append(urllib.request.ProxyHandler({}))
+            else:
+                handlers.append(urllib.request.ProxyHandler({}))
+            opener = urllib.request.build_opener(*handlers)
+
+            try:
+                with opener.open(req, timeout=self.upstream_timeout_s) as resp:
+                    status_code = int(resp.status)
+                    raw_resp = resp.read(_MAX_UPSTREAM_BODY_BYTES)
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read(_MAX_UPSTREAM_BODY_BYTES).decode("utf-8", errors="replace")
+                safe_err = local_redactor.redact(err_body[:512])
+                raise RuntimeError(f"OAuth2 token endpoint returned HTTP {exc.code}: {safe_err}") from exc
+            except urllib.error.URLError as exc:
+                safe_err = local_redactor.redact(str(exc.reason)[:512])
+                raise RuntimeError(f"OAuth2 token endpoint unreachable: {safe_err}") from exc
+
+            if status_code < 200 or status_code >= 300:
+                safe_err = local_redactor.redact(raw_resp.decode("utf-8", errors="replace")[:512])
+                raise RuntimeError(f"OAuth2 token endpoint returned HTTP {status_code}: {safe_err}")
+
+            try:
+                token_data = json.loads(raw_resp.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                raise RuntimeError("OAuth2 token endpoint returned non-JSON response") from exc
+            if not isinstance(token_data, dict):
+                raise RuntimeError("OAuth2 token endpoint returned invalid JSON payload")
+
+            access_token = str(token_data.get("access_token") or "").strip()
+            if not access_token:
+                raise RuntimeError("OAuth2 token endpoint response missing access_token")
+            token_type = str(token_data.get("token_type") or "Bearer").strip() or "Bearer"
+            try:
+                expires_in = int(token_data.get("expires_in", 3600))
+            except (TypeError, ValueError):
+                expires_in = 3600
+            scope = str(token_data.get("scope") or "").strip()
+
+            result: dict[str, Any] = {
+                "access_token": access_token,
+                "token_type": token_type,
+                "expires_in": expires_in,
+                "email_address": email_address,
+            }
+            if scope:
+                result["scope"] = scope
+            return result
+        finally:
+            raw_token_key = ""
+            client_secret = ""
+            refresh_token = ""
+            form_bytes = b""
+            oauth_cfg.clear()
+            secret_fields.clear()
+            local_redactor.clear()
+
 
 def make_handler(app: TokenProxyApp) -> type[BaseHTTPRequestHandler]:
     approvals_mod = app.mods["approvals"]
@@ -524,6 +720,23 @@ def make_handler(app: TokenProxyApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, exc.to_dict())
                 except (ValueError, crypto_mod.OriginValidationError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "bad_request", "message": str(exc)})
+                return
+
+            if path == "/internal/vault/oauth/access-token":
+                if not self._require_auth(require_admin=False):
+                    return
+                try:
+                    body = self._read_json()
+                    res = app.mint_oauth_access_token(body)
+                    self._send_json(HTTPStatus.OK, res)
+                except approvals_mod.VaultApprovalDeniedError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, exc.to_dict())
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "ssrf_blocked", "message": str(exc)})
+                except (ValueError, crypto_mod.OriginValidationError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "bad_request", "message": str(exc)})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": "upstream_error", "message": str(exc)})
                 return
 
             if path == "/proxy/request":
