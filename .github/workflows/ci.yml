@@ -76,6 +76,9 @@ jobs:
   build-images:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
     needs: contracts-and-leak-guards
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -127,14 +130,25 @@ jobs:
           REPO="$(python3 -c 'import json,sys; d=json.load(open("deploy/upstream.lock.json")); print(d["upstreams"][sys.argv[1]]["repo"])' "${{ matrix.lock_key }}")"
           REF="$(python3 -c 'import json,sys; d=json.load(open("deploy/upstream.lock.json")); print(d["upstreams"][sys.argv[1]]["ref"])' "${{ matrix.lock_key }}")"
           PATCHRIGHT_VER="$(python3 -c 'import json; d=json.load(open("deploy/upstream.lock.json")); print(d["upstreams"]["patchright"]["version"])')"
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           echo "repo=${REPO}" >> "${GITHUB_OUTPUT}"
           echo "ref=${REF}" >> "${GITHUB_OUTPUT}"
           echo "patchright_version=${PATCHRIGHT_VER}" >> "${GITHUB_OUTPUT}"
+          echo "owner=${OWNER}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Log in to GHCR (dev push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build ${{ matrix.image }} for ${{ matrix.platform }} (dry-run + GHA cache)
+        if: !(github.event_name == 'push' && github.ref == 'refs/heads/dev')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
@@ -148,9 +162,42 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
 
+      - name: Build & push ${{ matrix.image }} by digest for ${{ matrix.platform }}
+        id: build_push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ steps.lock.outputs.owner }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            ${{ matrix.repo_arg_name }}=${{ steps.lock.outputs.repo }}
+            ${{ matrix.arg_name }}=${{ steps.lock.outputs.ref }}
+            PATCHRIGHT_VERSION=${{ steps.lock.outputs.patchright_version }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Export pushed digest artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          mkdir -p /tmp/digests
+          printf '%s\n' "${{ steps.build_push.outputs.digest }}" > "/tmp/digests/${{ matrix.image }}-${{ matrix.arch }}.digest"
+
+      - name: Upload digest artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.image }}-${{ matrix.arch }}.digest
+          retention-days: 1
+
   build-concord-sidecar:
     name: Build xmuse-concord GPL-3.0 sidecar (${{ matrix.arch }})
     needs: contracts-and-leak-guards
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -170,7 +217,7 @@ jobs:
         id: lock
         run: |
           python3 - <<'PY' >> "${GITHUB_OUTPUT}"
-          import json
+          import json, os
           c = json.load(open("deploy/upstream.lock.json"))["upstreams"]["concord"]
           print(f"repo={c['repo']}")
           print(f"release_tag={c['release_tag']}")
@@ -178,12 +225,22 @@ jobs:
           print(f"asset_amd64={c['assets']['linux_amd64']}")
           print(f"sha256_arm64={c['sha256']['linux_arm64']}")
           print(f"sha256_amd64={c['sha256']['linux_amd64']}")
+          print(f"owner={os.environ['GITHUB_REPOSITORY_OWNER'].lower()}")
           PY
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Log in to GHCR (dev push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build xmuse-concord for ${{ matrix.platform }} (dry-run + real-binary I4 self-check)
+        if: !(github.event_name == 'push' && github.ref == 'refs/heads/dev')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: docker/concord-sidecar
@@ -199,3 +256,79 @@ jobs:
             CONCORD_SHA256_AMD64=${{ steps.lock.outputs.sha256_amd64 }}
           cache-from: type=gha,scope=xmuse-concord-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=xmuse-concord-${{ matrix.arch }}
+
+      - name: Build & push xmuse-concord by digest for ${{ matrix.platform }}
+        id: build_push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker/concord-sidecar
+          file: docker/concord-sidecar/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ steps.lock.outputs.owner }}/xmuse-concord,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            CONCORD_REPO=${{ steps.lock.outputs.repo }}
+            CONCORD_RELEASE_TAG=${{ steps.lock.outputs.release_tag }}
+            CONCORD_ASSET_ARM64=${{ steps.lock.outputs.asset_arm64 }}
+            CONCORD_ASSET_AMD64=${{ steps.lock.outputs.asset_amd64 }}
+            CONCORD_SHA256_ARM64=${{ steps.lock.outputs.sha256_arm64 }}
+            CONCORD_SHA256_AMD64=${{ steps.lock.outputs.sha256_amd64 }}
+          cache-from: type=gha,scope=xmuse-concord-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=xmuse-concord-${{ matrix.arch }}
+
+      - name: Export pushed digest artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          mkdir -p /tmp/digests
+          printf '%s\n' "${{ steps.build_push.outputs.digest }}" > "/tmp/digests/xmuse-concord-${{ matrix.arch }}.digest"
+
+      - name: Upload digest artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-xmuse-concord-${{ matrix.arch }}
+          path: /tmp/digests/xmuse-concord-${{ matrix.arch }}.digest
+          retention-days: 1
+
+  merge-manifests:
+    name: Publish multi-arch GHCR dev manifests
+    needs: [build-images, build-concord-sidecar]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download pushed image digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: /tmp/digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge amd64 and arm64 digests into :dev and :sha tags
+        run: |
+          set -euo pipefail
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          for img in xmuse-core xmuse-gbrain xmuse-concord; do
+            D_AMD64="$(tr -d '[:space:]' < "/tmp/digests/${img}-amd64.digest")"
+            D_ARM64="$(tr -d '[:space:]' < "/tmp/digests/${img}-arm64.digest")"
+            echo "Merging ghcr.io/${OWNER}/${img}:dev (${D_AMD64}, ${D_ARM64})"
+            docker buildx imagetools create \
+              -t "ghcr.io/${OWNER}/${img}:dev" \
+              -t "ghcr.io/${OWNER}/${img}:sha-${SHORT_SHA}" \
+              "ghcr.io/${OWNER}/${img}@${D_AMD64}" \
+              "ghcr.io/${OWNER}/${img}@${D_ARM64}"
+            docker buildx imagetools inspect "ghcr.io/${OWNER}/${img}:dev"
+          done

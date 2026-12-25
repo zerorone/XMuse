@@ -47,6 +47,7 @@ services:
       XMUSE_WRITER_TOKEN_PATH: /data/gbrain-writer-token/writer.token
       XMUSE_READER_TOKEN_PATH: /data/gbrain-reader-token/reader.token
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     volumes:
       - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain:/data/gbrain"
       - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain-writer-token:/data/gbrain-writer-token"
@@ -75,6 +76,7 @@ services:
       GBRAIN_HOME: /data/gbrain
       XMUSE_GBRAIN_STATUS_DIR: /data/gbrain-status
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       XMUSE_SWEEP_INTERVAL_SECONDS: ${XMUSE_SWEEP_INTERVAL_SECONDS:-21600}
       XMUSE_DOCTOR_INTERVAL_SECONDS: ${XMUSE_DOCTOR_INTERVAL_SECONDS:-86400}
     volumes:
@@ -270,6 +272,7 @@ services:
       API_SERVER_KEY: ${API_SERVER_KEY:-}
       API_SERVER_KEY_FILE: /opt/xmuse/api-auth/api_server.key
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       QQ_APP_ID: ${QQ_APP_ID:-}
       QQ_CLIENT_SECRET: ${QQ_CLIENT_SECRET:-}
