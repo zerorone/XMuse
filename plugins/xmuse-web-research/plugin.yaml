@@ -1,0 +1,17 @@
+name: xmuse-web-research
+label: XMuse Multi-Source Web Research
+kind: standalone
+version: 0.1.0
+description: >
+  Multi-source web research orchestrator plugin for XMuse: dynamically discovers
+  registered Hermes web search and extract providers, plans multi-angle queries
+  via an optional pluggable decision model with strict Fail-Open rule fallback,
+  fuses results with URL normalization and Reciprocal Rank Fusion (RRF), runs
+  SSRF-gated content extraction (Firecrawl-first), and synthesizes cross-source
+  findings while always preserving primary evidence.
+author: XMuse
+requires_hermes: ">=0.24.0"
+config_keys:
+  - plugins.xmuse_web_research
+provides_tools:
+  - web_research

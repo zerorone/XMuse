@@ -39,7 +39,7 @@ PY
 fi
 
 # Enforce I1 invariant fail-fast before Hermes starts: built-in mutable memory off + provider exclusively xmuse-memory-gbrain.
-# Also idempotently ensure `vault.xmuse_vault.enabled: true` when upgrading an existing config.yaml.
+# Enable the Vault and required standalone plugins on existing installations.
 if [ -f "${CONFIG_PATH}" ]; then
   "${PYTHON_BIN}" - "${CONFIG_PATH}" "${MEMORY_PLUGIN_DIR}" <<'PY'
 import importlib.util
@@ -66,7 +66,7 @@ has_xmuse_vault_enabled = isinstance(xmuse_vault_cfg, dict) and xmuse_vault_cfg.
 
 plugins_cfg = data.get("plugins")
 enabled_plugins = plugins_cfg.get("enabled") if isinstance(plugins_cfg, dict) else None
-required_plugins = ("xmuse-browser", "xmuse-proxy-concord")
+required_plugins = ("xmuse-browser", "xmuse-proxy-concord", "xmuse-web-research")
 has_required_plugins = isinstance(enabled_plugins, list) and all(
     name in enabled_plugins for name in required_plugins
 )

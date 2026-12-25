@@ -52,13 +52,14 @@ RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
     mkdir -p "$XDG_RUNTIME_DIR" && \
     chown xmuse:xmuse "$XDG_RUNTIME_DIR" && \
     chmod 0700 "$XDG_RUNTIME_DIR" && \
-    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser /opt/hermes/plugins/xmuse-proxy-concord && \
+    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser /opt/hermes/plugins/xmuse-proxy-concord /opt/hermes/plugins/xmuse-web-research && \
     chown -R xmuse:xmuse /opt/data
 
 COPY --chown=xmuse:xmuse plugins/xmuse-memory-gbrain /opt/hermes/plugins/memory/xmuse-memory-gbrain
 COPY --chown=xmuse:xmuse plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-vault-cards
 COPY --chown=xmuse:xmuse plugins/xmuse-browser /opt/hermes/plugins/xmuse-browser
 COPY --chown=xmuse:xmuse plugins/xmuse-proxy-concord /opt/hermes/plugins/xmuse-proxy-concord
+COPY --chown=xmuse:xmuse plugins/xmuse-web-research /opt/hermes/plugins/xmuse-web-research
 COPY --chown=xmuse:xmuse services/xmuse-token-proxy /opt/xmuse/token-proxy
 COPY --chown=xmuse:xmuse services/xmuse-arbiter /opt/xmuse/arbiter
 COPY --chown=xmuse:xmuse migrations /opt/xmuse/migrations
@@ -117,6 +118,15 @@ espec = importlib.util.spec_from_file_location('xmuse_proxy_concord', epkg / '__
 emod = importlib.util.module_from_spec(espec); sys.modules['xmuse_proxy_concord'] = emod; espec.loader.exec_module(emod); \
 assert callable(emod.register) and 'egress_select_slot' in emod.ALLOWED_TOOL_NAMES; \
 assert 'xmuse-proxy-concord' in (cfg.get('plugins', {}).get('enabled') or []), cfg.get('plugins'); \
+rpkg = pathlib.Path('/opt/hermes/plugins/xmuse-web-research'); \
+rspec = importlib.util.spec_from_file_location('xmuse_web_research', rpkg / '__init__.py', submodule_search_locations=[str(rpkg)]); \
+rmod = importlib.util.module_from_spec(rspec); sys.modules['xmuse_web_research'] = rmod; rspec.loader.exec_module(rmod); \
+assert callable(rmod.register) and rmod.ALLOWED_TOOL_NAMES == frozenset({'web_research'}); \
+_rtools = {}; \
+rmod.register(type('_SmokeCtx', (), {'register_tool': lambda self, **kw: _rtools.__setitem__(kw['name'], kw)})()); \
+assert set(_rtools) == {'web_research'} and _rtools['web_research']['toolset'] == 'xmuse-web-research', _rtools; \
+assert 'xmuse-web-research' in (cfg.get('plugins', {}).get('enabled') or []), cfg.get('plugins'); \
+assert not (cfg.get('web') or {}).get('backend') and not (cfg.get('web') or {}).get('search_backend'), cfg.get('web'); \
 wspec = importlib.util.spec_from_file_location('xmuse_web_server', '/opt/xmuse/web/server.py'); \
 web_server = importlib.util.module_from_spec(wspec); wspec.loader.exec_module(web_server); \
 assert callable(web_server.create_server)"

@@ -46,7 +46,25 @@ vault:
     enabled: true
 
 plugins:
-  # I2/I3/I4: Explicitly opt in to bundled standalone XMuse browser and Concord egress plugins.
+  # I2/I3/I4: Explicitly opt in to bundled standalone XMuse browser, Concord egress, and web research plugins.
+  # Keep `web.backend` and `web.search_backend` unset so default single-source `web_search` stays unchanged.
   enabled:
     - xmuse-browser
     - xmuse-proxy-concord
+    - xmuse-web-research
+  # Optional overrides for `xmuse-web-research` (dynamic provider roles + pluggable Fail-Open decision model).
+  # NEVER place plaintext API keys here; reference an environment variable name via `api_key_env`.
+  # xmuse_web_research:
+  #   broad_primary: [tavily, brave-free, searxng, ddgs]
+  #   semantic_primary: [exa, perplexity, parallel]
+  #   independent_verify: [keenable, searxng, brave-free, parallel]
+  #   extract_preferred: [firecrawl, exa, tavily, keenable]
+  #   search_timeout_s: 25.0   # Shared deadline for searches and failover
+  #   extract_timeout_s: 60.0  # Per page and extraction provider
+  #   decision_model:
+  #     enabled: true
+  #     provider: ""       # optional; empty inherits Hermes auxiliary/default model
+  #     model: ""          # optional; e.g. fast low-cost planner/synthesizer model
+  #     base_url: ""       # optional OpenAI-compatible base URL
+  #     api_key_env: ""    # optional env var name for the decision model API key
+  #     timeout_s: 15.0

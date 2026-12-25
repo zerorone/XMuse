@@ -8,7 +8,7 @@ XMuse 是面向个人自托管的开源 AI 代理发行版。你可以在本地 
 
 | 使用目标 | 工程实现 | 如何验证 |
 | --- | --- | --- |
-| G1 对话与长期记忆 | 自管 MIT Fork `zerorone/hermes-agent` 与 `zerorone/gbrain`，由 GBrain 单写者将长期记忆存入 PostgreSQL 18 + pgvector 1.0.0。主入口是 Web，可选 Hermes 官方 `qqbot` 手机 QQ 对话、`telegram` Telegram Bot 和 Gmail XOAUTH2 邮箱。插件及插件运行依赖安装时拉取最新稳定版（`latest`）。 | 在「记忆召回」检索已写入的内容。 |
+| G1 对话与长期记忆 | 自管 MIT Fork `zerorone/hermes-agent` 与 `zerorone/gbrain`，由 GBrain 单写者将长期记忆存入 PostgreSQL 18 + pgvector 1.0.0。主入口是 Web，可选 Hermes 官方 `qqbot` 手机 QQ 对话、`telegram` Telegram Bot 和 Gmail XOAUTH2 邮箱；另内置 `xmuse-web-research` 原生多源研究插件（保留默认 `web_search` 不变，支持 RRF 融合与可插拔决策模型）。插件及插件运行依赖安装时拉取最新稳定版（`latest`）。 | 在「记忆召回」检索已写入的内容。 |
 | G2 观看和接管浏览器 | Steel Chrome 5-Cell 独立容器池，Patchright 驱动。`xmuse-arbiter` 用单调递增的 `epoch` 仲裁控制权，自托管 CDP Screencast 实时画面。 | 从围观只读切到「一键接管」，操作后「交还 Agent」。 |
 | G3 控制凭据使用 | Muse 式凭据卡片保险库用 AES-256-GCM 加密账号密码、API Token 和 OAuth 凭据，所有类型均受带外三态审批约束。 | 在「凭据保险箱」审批请求、查看审计记录或撤销永久授权。 |
 | G4 为窗口选出口 | Concord 独立 GPL-3.0 sidecar 提供默认直连和 10 个 Fail-Closed 出口槽位。Chrome 只能经内部网络访问网关。 | 在「网络出口」为槽位选节点并探测 IP，切回 `REJECT` 后访问应被阻断。 |
@@ -83,7 +83,7 @@ Compose 仅将 `xmuse-web` 的 `8080` 映射到宿主机回环地址。下表的
 | `xmuse-concord` | 提供默认出口、10 个专用出口和内网 JSON-RPC 控制接口（`9090`）。 |
 | `xmuse-token-proxy` | 独占 Vault 主密钥挂载，处理卡片、审批、凭据注入和 OAuth 令牌刷新（`8650`）。 |
 | `xmuse-arbiter` | 管理窗口租约、CDP 实时画面与输入转发（`8660`），连接各 Steel Chrome 容器。 |
-| `xmuse-core` | 运行 Hermes Gateway（API `8642`），通过插件调用 GBrain、Token Proxy、Arbiter 和 Concord，承接可选 QQ、Telegram 与邮箱会话。插件运行依赖安装最新稳定版。 |
+| `xmuse-core` | 运行 Hermes Gateway（API `8642`），通过插件调用 GBrain、Token Proxy、Arbiter、Concord 与 `xmuse-web-research` 多源检索，承接可选 QQ、Telegram 与邮箱会话。插件运行依赖安装最新稳定版。 |
 | `xmuse-web` | 提供控制台，同源代理对话、记忆检索、审批、浏览器画面和出口管理请求。 |
 | `xmuse-chrome-01` 至 `xmuse-chrome-05` | 按需启用 `--profile browser`。每个 Cell 独占一个 Chrome 实例、一个持久化 Profile 和对应的出口槽位。 |
 
@@ -102,7 +102,7 @@ Compose 仅将 `xmuse-web` 的 `8080` 映射到宿主机回环地址。下表的
 | --- | --- |
 | [deploy/](deploy/) | Compose 服务定义、`.env.example` 和上游版本锁。 |
 | [config/hermes/](config/hermes/) | 首次启动时生成 Hermes 配置的模板。 |
-| [plugins/](plugins/) | GBrain 记忆、Vault 卡片、浏览器和 Concord 出口插件。 |
+| [plugins/](plugins/) | GBrain 记忆、Vault 卡片、浏览器、Concord 出口与多源网页研究（`xmuse-web-research`）插件。 |
 | [services/](services/) | Token Proxy 与浏览器 Arbiter 服务。 |
 | [web/](web/) | Web 控制台前端与同源代理。 |
 | [docker/](docker/) | Core、GBrain 与 Concord sidecar 镜像定义及启动脚本。 |
