@@ -2,7 +2,6 @@ FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c7
 
 ARG HERMES_REPO=zerorone/hermes-agent
 ARG HERMES_REF=0e1771540f963b22b9461432bab426c00d7515c6
-ARG PATCHRIGHT_VERSION=1.64.4
 
 LABEL org.opencontainers.image.title="XMuse Core (Hermes Agent)" \
       org.opencontainers.image.source="https://github.com/zerorone/XMuse" \
@@ -38,9 +37,10 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
       --sealed && \
     rm -rf /opt/hermes/uv-cache /opt/hermes/.venv/.lock && \
     chmod 0644 /opt/hermes/tools/facts.json && \
-    /usr/local/bin/python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps \
-      "psycopg[binary]==3.3.11" \
-      "patchright==${PATCHRIGHT_VERSION}" && \
+    /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade --target /opt/xmuse/pydeps \
+      "psycopg[binary]" \
+      "python-telegram-bot" \
+      "patchright" && \
     /opt/hermes/.venv/bin/python -P -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright" && \
     command -v hermes >/dev/null
 
@@ -73,11 +73,17 @@ mod.assert_builtin_memory_disabled(cfg); \
 assert cfg.get('vault', {}).get('xmuse_vault', {}).get('enabled') is True, cfg.get('vault'); \
 from gateway.config_loader import merge_platform_sections; \
 from gateway.config import PlatformConfig; \
-merged = merge_platform_sections(cfg, cfg.get('gateway'), {}, also=frozenset({'qqbot'})); \
+import telegram, telegram.ext; \
+from plugins.platforms.telegram import adapter as _tg_adapter; \
+assert _tg_adapter.TELEGRAM_AVAILABLE is True; \
+merged = merge_platform_sections(cfg, cfg.get('gateway'), {}, also=frozenset({'qqbot', 'telegram'})); \
 qq_raw = merged.get('qqbot') or {}; \
 qq_cfg = PlatformConfig.from_dict(qq_raw); \
 assert qq_cfg.enabled is False and not qq_cfg.extra.get('_enabled_explicit'), qq_raw; \
 assert qq_cfg.extra.get('dm_policy') == 'pairing' and qq_cfg.extra.get('group_policy') == 'allowlist', qq_cfg.extra; \
+tg_cfg = PlatformConfig.from_dict(merged['telegram']); \
+assert tg_cfg.enabled is False and not tg_cfg.extra.get('_enabled_explicit'), tg_cfg.extra; \
+assert tg_cfg.extra.get('dm_policy') == 'pairing' and tg_cfg.extra.get('group_policy') == 'allowlist', tg_cfg.extra; \
 vpkg = pathlib.Path('/opt/hermes/plugins/xmuse-vault-cards'); \
 vspec = importlib.util.spec_from_file_location('xmuse_vault_cards', vpkg / '__init__.py', submodule_search_locations=[str(vpkg)]); \
 vmod = importlib.util.module_from_spec(vspec); sys.modules['xmuse_vault_cards'] = vmod; vspec.loader.exec_module(vmod); \

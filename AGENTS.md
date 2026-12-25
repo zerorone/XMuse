@@ -4,12 +4,12 @@
 
 - **定位**：单主仓组合式开源 AI 代理发行版（`zerorone/XMuse`, MIT）。基于 Hermes Agent 微内核底座 + GBrain (`PostgreSQL 18 + pgvector 1.0.0`) + Steel Browser (`linux/arm64` 5-Cell 容器池) + Muse 式三态安全凭据卡片库 + Concord（FlClash Rust 内核）统一网络总出口。
 - **变更前置纪律**：每次新增功能、调整架构或修改容量边界前，必须先明确用户目标，并将口语需求映射为标准专业术语同步更新至架构宪章与规格书，绝不私自裁剪核心目标（G1–G5）。
-- **零上游源码吞并 + 自管 MIT Fork 锁 SHA**：本仓严禁拷入任何上游第三方源码（尤其是 GPL-3.0 的 Concord 源码）。MIT 核心底座（`hermes_agent`、`gbrain`）统一维护于自管独立 GitHub Fork（`zerorone/hermes-agent`、`zerorone/gbrain`，`xmuse-dev` 分支，可直接做原生改造并随时同步官方上游，避免叠胶水），全部上游依赖的仓库/Commit SHA/镜像 Digest/SHA256 唯一声明于 `deploy/upstream.lock.json` 并由 CI 校验。
+- **零上游源码吞并 + 核心底座锁 SHA**：本仓严禁拷入任何上游第三方源码（尤其是 GPL-3.0 的 Concord 源码）。MIT 核心底座（`hermes_agent`、`gbrain`）统一维护于自管独立 GitHub Fork（`zerorone/hermes-agent`、`zerorone/gbrain`，`xmuse-dev` 分支，可直接做原生改造并随时同步官方上游，避免叠胶水）。插件依赖不锁版本号，一律拉取最新稳定版（`latest`）：Hermes 官方/社区目录插件（如 `qqbot`）及 `xmuse-core` 在 `/opt/xmuse/pydeps` 为插件预装的运行依赖（`python-telegram-bot`、`patchright`、`psycopg[binary]` 和未来新增的插件依赖）均不得写死 `==x.y.z` 或版本区间。核心底座 `hermes_agent`、`gbrain`、`steel_browser`、`concord`、`postgres_pgvector` 仍按 `deploy/upstream.lock.json` 锁定 Commit SHA、镜像 Digest 或发布包 SHA256，GitHub Actions 仍固定 40 位 SHA 并由 CI 校验。
 
 ## Operating Envelope
 
 - **规模与并发档位**：`T0/T1 个人自托管单机`（1–5 人，主力运行节点为 Apple Silicon Mac Mini 16–32 GB 内存，原生 `linux/arm64` Docker Compose via Lima `vz` + rootless Docker、OrbStack 或 Colima+VZ）。
-- **用户体验面**：`个人自用 + 交互式 Web 控制台（主力）+ 可选手机 QQ 对话`（需清晰展示实时浏览器画面、人机接管状态、三态凭据审批卡片与 10 槽位出口 IP，禁止静默失败或误触发操作；不接入钉钉）。
+- **用户体验面**：`个人自用 + 交互式 Web 控制台（主力）+ 可选手机 QQ / Telegram 对话`（复用 Hermes 官方内置 `qqbot` 与 `telegram` 平台插件，不接钉钉）。控制台需清晰展示实时浏览器画面、人机接管状态、三态凭据审批卡片与 10 槽位出口 IP，禁止静默失败或误触发操作。
 - **硬容量边界**：
   - `MAX_CONCURRENT_WINDOWS = 5`（活跃 Chrome Cell 容器硬上限 5 个；静态保存的 Profile 数量不限）；
   - `MAX_EGRESS_SLOTS = 10`（Concord 专属出口槽位硬上限 10 个，端口 `18001`–`18010`；外部订阅可含数十/上百节点；默认端口 `17890` 走 `MATCH,DIRECT`）。

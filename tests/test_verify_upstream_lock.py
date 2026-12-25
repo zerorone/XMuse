@@ -45,7 +45,7 @@ def _make_valid_lock() -> dict:
             "patchright": {
                 "repo": "Kaliiiiiiiiii-Vinyzu/patchright",
                 "license": "Apache-2.0",
-                "version": "1.64.4",
+                "version": "latest",
                 "integration": "python-dep-in-browser-plugin",
             },
             "concord": {
@@ -139,7 +139,10 @@ def _make_valid_repo(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (tmp_path / "docker" / "hermes-core" / "Dockerfile").write_text(
-        f"FROM python:3.14-slim\nARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\nARG PATCHRIGHT_VERSION=1.64.4\n",
+        f"FROM python:3.14-slim\n"
+        f"ARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\n"
+        "RUN /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade --target /opt/xmuse/pydeps \\\n"
+        '  "psycopg[binary]" \\\n  "python-telegram-bot" \\\n  "patchright" && \\\n    echo ready\n',
         encoding="utf-8",
     )
     (tmp_path / "docker" / "gbrain" / "Dockerfile").write_text(
@@ -300,16 +303,43 @@ def test_missing_steel_repo_null_integration_and_pg16_downgrade_fail(
     assert any("pg18" in e for e in errors)
 
 
-def test_unpinned_hermes_ref_and_patchright_range_fail(tmp_path: Path) -> None:
+@pytest.mark.parametrize("bad_version", ["1.64.4", ">=1.64.0"])
+def test_unpinned_hermes_ref_and_patchright_version_fail(tmp_path: Path, bad_version: str) -> None:
     repo = _make_valid_repo(tmp_path)
     lock = _make_valid_lock()
     lock["upstreams"]["hermes_agent"]["ref"] = "main"
-    lock["upstreams"]["patchright"]["version"] = ">=1.64.0"
+    lock["upstreams"]["patchright"]["version"] = bad_version
     (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
 
     errors = verifier.verify_repo(repo)
     assert any("hermes_agent" in e and "40" in e for e in errors)
     assert any("patchright" in e and "version" in e for e in errors)
+
+
+@pytest.mark.parametrize("dependency", ["psycopg[binary]", "python-telegram-bot", "patchright"])
+def test_plugin_runtime_dependency_versions_must_remain_unpinned(
+    tmp_path: Path, dependency: str
+) -> None:
+    repo = _make_valid_repo(tmp_path)
+    dockerfile = repo / "docker" / "hermes-core" / "Dockerfile"
+    content = dockerfile.read_text(encoding="utf-8")
+    content = content.replace(f'"{dependency}"', f'"{dependency}==1.2.3"')
+    dockerfile.write_text(content, encoding="utf-8")
+
+    errors = verifier.verify_dockerfile_pins(repo, _make_valid_lock())
+    assert any("plugin dependency" in error and dependency in error for error in errors)
+
+
+def test_patchright_build_arg_is_rejected(tmp_path: Path) -> None:
+    repo = _make_valid_repo(tmp_path)
+    dockerfile = repo / "docker" / "hermes-core" / "Dockerfile"
+    dockerfile.write_text(
+        dockerfile.read_text(encoding="utf-8") + "ARG PATCHRIGHT_VERSION=latest\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_dockerfile_pins(repo, _make_valid_lock())
+    assert any("ARG PATCHRIGHT_VERSION" in error for error in errors)
 
 
 def test_unpinned_image_digest_fails(tmp_path: Path) -> None:

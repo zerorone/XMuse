@@ -2,6 +2,8 @@
 
 XMuse 优先以本地 Web 控制台为主入口；如果希望在手机 QQ 上直接与 XMuse 对话或接收 Cron 定时任务主动推送，可按本指南启用 Hermes 官方内置目录插件 `qqbot`（`NousResearch/hermes-official-plugins/qqbot`）。
 
+Hermes 官方与社区目录插件及其运行依赖在安装时使用最新稳定版（`latest`），不固定具体版本号。下方 `hermes plugins install` 命令按 Hermes 当前目录内容安装插件。
+
 ## 架构说明
 
 - **零自研协议代码**：完全复用 Hermes 官方 `qqbot` 插件（腾讯官方 QQ Bot API v2）。
@@ -62,6 +64,13 @@ docker compose -f deploy/docker-compose.yml exec xmuse-core hermes plugins insta
 3. **验证记忆互通**：在手机 QQ 对话后，打开本地 Web 控制台（默认 `http://127.0.0.1:8080`）的记忆检索框，可查到同一条沉淀到 GBrain / PostgreSQL 的对话记忆。
 
 ## 常见问题与可选替代
+
+- **FlClash/Clash TUN Fake-IP 触发 SSRF 拦截**。Mac Mini 实测开启该模式后，日志可能出现 `SSRFConnectionBlocked: bots.qq.com -> 198.18.x.x`。确认本机代理使用 `198.18.0.0/15` 后，在 `~/.xmuse/hermes/config.yaml` 配置 `security.fake_ip_ranges`（已有 `security` 段时合并字段），再执行 `docker compose -f deploy/docker-compose.yml restart xmuse-core`。此设置仅声明该 Fake-IP 段，保留云元数据和真实内网地址的 SSRF 防护。
+
+  ```yaml
+  security:
+    fake_ip_ranges: ["198.18.0.0/15"]
+  ```
 
 - **彻底关闭 QQ 功能**：
   1. 清空 `deploy/.env` 中的 `QQ_APP_ID` 与 `QQ_CLIENT_SECRET`；

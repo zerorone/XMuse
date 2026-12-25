@@ -24,7 +24,7 @@
     "patchright": {
       "repo": "Kaliiiiiiiiii-Vinyzu/patchright",
       "license": "Apache-2.0",
-      "version": "1.64.4",
+      "version": "latest",
       "integration": "python-dep-in-browser-plugin"
     },
     "concord": {

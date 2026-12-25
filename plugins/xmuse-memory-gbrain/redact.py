@@ -11,12 +11,14 @@ _FALLBACK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
     re.compile(r"(?i)([?&](?:api_?key|token|access_token|secret|password|sig|signature)=)[^&\s]+"),
     re.compile(
-        r"(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|api_?key|token)\s*[:=]\s*)[^\s,;\"']+"
+        r"(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|api_?key|token)\s*[:=][ \t]*[\"']?)[^\s,;\"']+"
     ),
     re.compile(r"(https?://[^/\s:@]+:)[^/\s@]+(@)"),
     re.compile(
         r"(?i)\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|wireguard)://[A-Za-z0-9@._%+:=-]{3,}"
     ),
+    re.compile(r"(?i)\b(TELEGRAM_PROXY\s*[:=][ \t]*[\"']?)[^\s\"']+"),
+    re.compile(r"\b(?:bot)?\d{8,12}:[A-Za-z0-9_-]{30,}"),
 )
 
 

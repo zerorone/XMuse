@@ -26,6 +26,11 @@ platforms:
     extra:
       dm_policy: pairing
       group_policy: allowlist
+  telegram:
+    # Omit enabled so Hermes can activate long polling when TELEGRAM_BOT_TOKEN is set.
+    extra:
+      dm_policy: pairing
+      group_policy: allowlist
   # email:
   #   # Optional Gmail XOAUTH2 + IMAP IDLE integration backed by XMuse Vault (zero plaintext in config).
   #   # Leave EMAIL_VAULT_CARD_ID unset in deploy/.env to keep email platform silently idle (same as qqbot).

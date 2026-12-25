@@ -18,7 +18,6 @@ DIGEST_IMAGE_RE = re.compile(r"^[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?@sha256:[0-
 PG18_DIGEST_RE = re.compile(
     r"^pgvector/pgvector:(?:\d+\.\d+\.\d+-)?pg18(?:-trixie|-bookworm)?@sha256:[0-9a-f]{64}$"
 )
-EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PROXY_URI_RE = re.compile(
     r"(?i)\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|wireguard)://[A-Za-z0-9@._%+:=-]{3,}"
@@ -160,10 +159,8 @@ def verify_lockfile(repo_root: Path) -> tuple[dict[str, Any] | None, list[str]]:
             )
         if patchright.get("license") != "Apache-2.0":
             errors.append("lockfile: upstreams.patchright.license must be Apache-2.0")
-        if not _is_non_empty_str(patchright.get("version")) or not EXACT_SEMVER_RE.match(
-            patchright["version"]
-        ):
-            errors.append("lockfile: upstreams.patchright.version must be an exact version")
+        if patchright.get("version") != "latest":
+            errors.append("lockfile: upstreams.patchright.version must be latest")
         if not _is_non_empty_str(patchright.get("integration")):
             errors.append("lockfile: upstreams.patchright.integration is required")
 
@@ -414,11 +411,6 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
             upstreams.get("hermes_agent", {}).get("ref"),
         ),
         (
-            repo_root / "docker" / "hermes-core" / "Dockerfile",
-            "PATCHRIGHT_VERSION",
-            upstreams.get("patchright", {}).get("version"),
-        ),
-        (
             repo_root / "docker" / "gbrain" / "Dockerfile",
             "GBRAIN_REPO",
             upstreams.get("gbrain", {}).get("repo"),
@@ -470,6 +462,32 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
                 f"dockerfile: {dockerfile.relative_to(repo_root)} ARG {arg_name}={found!r} "
                 f"does not match upstream.lock.json ({expected!r})"
             )
+    core_dockerfile = repo_root / "docker" / "hermes-core" / "Dockerfile"
+    if not core_dockerfile.is_file():
+        return errors
+    core_text = core_dockerfile.read_text(encoding="utf-8")
+    if re.search(r"^\s*ARG\s+PATCHRIGHT_VERSION(?:=|\s|$)", core_text, re.MULTILINE):
+        errors.append("dockerfile: docker/hermes-core/Dockerfile must not declare ARG PATCHRIGHT_VERSION")
+    install_text = core_text.replace("\\\n", " ")
+    install_match = re.search(
+        r"pip\s+install\b.*?--target\s+/opt/xmuse/pydeps(?P<args>.*?)(?:&&|$)",
+        install_text,
+        re.DOTALL,
+    )
+    if install_match is None:
+        errors.append("dockerfile: missing /opt/xmuse/pydeps plugin dependency install")
+    else:
+        requirements = re.findall(r"['\"]([^'\"]+)['\"]", install_match.group("args"))
+        required_dependencies = ("psycopg[binary]", "python-telegram-bot", "patchright")
+        for dependency in required_dependencies:
+            matched = [item for item in requirements if item.split("==", 1)[0] == dependency]
+            if not matched:
+                errors.append(f"dockerfile: plugin dependency {dependency} missing from /opt/xmuse/pydeps install")
+            elif any(re.search(r"(?:==|>=|<=|~=|>|<|!=)", item) for item in matched):
+                errors.append(f"dockerfile: plugin dependency {dependency} must not pin a version")
+        for requirement in requirements:
+            if re.search(r"(?:==|>=|<=|~=|>|<|!=)", requirement):
+                errors.append(f"dockerfile: plugin dependency {requirement} must not pin a version")
     return errors
 
 
