@@ -142,7 +142,9 @@ def _make_valid_repo(tmp_path: Path) -> Path:
         f"FROM python:3.14-slim\n"
         f"ARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\n"
         "RUN /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade --target /opt/xmuse/pydeps \\\n"
-        '  "psycopg[binary]" \\\n  "python-telegram-bot" \\\n  "patchright" && \\\n    echo ready\n',
+        '  "psycopg[binary]" \\\n  "python-telegram-bot" \\\n  "patchright" && \\\n'
+        "    /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade --no-deps --target /opt/xmuse/pydeps \\\n"
+        '  "exa-py" \\\n  "firecrawl-py" \\\n  "nest-asyncio" && \\\n    echo ready\n',
         encoding="utf-8",
     )
     (tmp_path / "docker" / "gbrain" / "Dockerfile").write_text(
@@ -316,18 +318,47 @@ def test_unpinned_hermes_ref_and_patchright_version_fail(tmp_path: Path, bad_ver
     assert any("patchright" in e and "version" in e for e in errors)
 
 
-@pytest.mark.parametrize("dependency", ["psycopg[binary]", "python-telegram-bot", "patchright"])
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        "psycopg[binary]",
+        "python-telegram-bot",
+        "patchright",
+        "exa-py",
+        "firecrawl-py",
+        "nest-asyncio",
+    ],
+)
+@pytest.mark.parametrize("specifier", ["==1.2.3", ">=1.0.0", "<=2.0.0", "~=1.2", ">1.0", "<2.0", "!=1.5.0"])
 def test_plugin_runtime_dependency_versions_must_remain_unpinned(
+    tmp_path: Path, dependency: str, specifier: str
+) -> None:
+    repo = _make_valid_repo(tmp_path)
+    dockerfile = repo / "docker" / "hermes-core" / "Dockerfile"
+    content = dockerfile.read_text(encoding="utf-8")
+    content = content.replace(f'"{dependency}"', f'"{dependency}{specifier}"')
+    dockerfile.write_text(content, encoding="utf-8")
+
+    errors = verifier.verify_dockerfile_pins(repo, _make_valid_lock())
+    assert any("plugin dependency" in error and dependency in error for error in errors)
+
+
+@pytest.mark.parametrize("dependency", ["exa-py", "firecrawl-py", "nest-asyncio"])
+def test_search_sdk_plugin_dependencies_must_be_installed(
     tmp_path: Path, dependency: str
 ) -> None:
     repo = _make_valid_repo(tmp_path)
     dockerfile = repo / "docker" / "hermes-core" / "Dockerfile"
     content = dockerfile.read_text(encoding="utf-8")
-    content = content.replace(f'"{dependency}"', f'"{dependency}==1.2.3"')
+    content = content.replace(f'"{dependency}" \\\n', "")
+    content = content.replace(f'"{dependency}" &&', "&&")
     dockerfile.write_text(content, encoding="utf-8")
 
     errors = verifier.verify_dockerfile_pins(repo, _make_valid_lock())
-    assert any("plugin dependency" in error and dependency in error for error in errors)
+    assert any(
+        f"plugin dependency {dependency} missing from /opt/xmuse/pydeps install" in error
+        for error in errors
+    )
 
 
 def test_patchright_build_arg_is_rejected(tmp_path: Path) -> None:

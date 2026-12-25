@@ -41,7 +41,11 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
       "psycopg[binary]" \
       "python-telegram-bot" \
       "patchright" && \
-    /opt/hermes/.venv/bin/python -P -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright" && \
+    /usr/local/bin/python3 -m pip install --no-cache-dir --upgrade --no-deps --target /opt/xmuse/pydeps \
+      "exa-py" \
+      "firecrawl-py" \
+      "nest-asyncio" && \
+    /opt/hermes/.venv/bin/python -P -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright, exa_py, firecrawl, nest_asyncio, openai; from exa_py import Exa; from firecrawl import Firecrawl; assert openai.__file__ and openai.__file__.startswith('/opt/hermes/.venv/'), openai.__file__" && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \

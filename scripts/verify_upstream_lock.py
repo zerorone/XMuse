@@ -469,24 +469,41 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
     if re.search(r"^\s*ARG\s+PATCHRIGHT_VERSION(?:=|\s|$)", core_text, re.MULTILINE):
         errors.append("dockerfile: docker/hermes-core/Dockerfile must not declare ARG PATCHRIGHT_VERSION")
     install_text = core_text.replace("\\\n", " ")
-    install_match = re.search(
-        r"pip\s+install\b.*?--target\s+/opt/xmuse/pydeps(?P<args>.*?)(?:&&|$)",
-        install_text,
-        re.DOTALL,
+    install_matches = list(
+        re.finditer(
+            r"pip\s+install\b(?:(?!&&)[^\n])*?--target\s+/opt/xmuse/pydeps(?P<args>(?:(?!&&)[^\n])*)",
+            install_text,
+        )
     )
-    if install_match is None:
+    if not install_matches:
         errors.append("dockerfile: missing /opt/xmuse/pydeps plugin dependency install")
     else:
-        requirements = re.findall(r"['\"]([^'\"]+)['\"]", install_match.group("args"))
-        required_dependencies = ("psycopg[binary]", "python-telegram-bot", "patchright")
+        requirements: list[str] = []
+        for match in install_matches:
+            requirements.extend(re.findall(r"['\"]([^'\"]+)['\"]", match.group("args")))
+        required_dependencies = (
+            "psycopg[binary]",
+            "python-telegram-bot",
+            "patchright",
+            "exa-py",
+            "firecrawl-py",
+            "nest-asyncio",
+        )
+        version_pin_re = re.compile(r"(?:==|>=|<=|~=|>|<|!=)")
         for dependency in required_dependencies:
-            matched = [item for item in requirements if item.split("==", 1)[0] == dependency]
+            matched = [
+                item
+                for item in requirements
+                if version_pin_re.split(item, maxsplit=1)[0].strip() == dependency
+            ]
             if not matched:
-                errors.append(f"dockerfile: plugin dependency {dependency} missing from /opt/xmuse/pydeps install")
-            elif any(re.search(r"(?:==|>=|<=|~=|>|<|!=)", item) for item in matched):
+                errors.append(
+                    f"dockerfile: plugin dependency {dependency} missing from /opt/xmuse/pydeps install"
+                )
+            elif any(version_pin_re.search(item) for item in matched):
                 errors.append(f"dockerfile: plugin dependency {dependency} must not pin a version")
         for requirement in requirements:
-            if re.search(r"(?:==|>=|<=|~=|>|<|!=)", requirement):
+            if version_pin_re.search(requirement):
                 errors.append(f"dockerfile: plugin dependency {requirement} must not pin a version")
     return errors
 
