@@ -1,5 +1,6 @@
 import { createConsoleClient } from "./api.js";
 import { createBrowserController } from "./src/features/browser/browser.js";
+import { createEgressController } from "./src/features/egress/egress.js";
 import { createVaultController } from "./src/features/vault/vault.js";
 
 const client = createConsoleClient("");
@@ -572,6 +573,7 @@ void loadSessions();
 void refreshMemoryHealth();
 
 let browserController = null;
+let egressController = null;
 
 const vaultController = createVaultController({
   client,
@@ -579,6 +581,9 @@ const vaultController = createVaultController({
   onBeforeOpen: () => {
     if (browserController?.state.open) {
       browserController.setOpen(false);
+    }
+    if (egressController?.state.open) {
+      egressController.setOpen(false);
     }
   },
   elements: {
@@ -633,6 +638,9 @@ browserController = createBrowserController({
     if (vaultController.state.open) {
       vaultController.setOpen(false);
     }
+    if (egressController?.state.open) {
+      egressController.setOpen(false);
+    }
   },
   elements: {
     chatStage: els.timeline,
@@ -649,6 +657,7 @@ browserController = createBrowserController({
     cellStrip: document.getElementById("browser-cell-strip"),
     leaseLamp: document.getElementById("browser-lease-lamp"),
     leaseText: document.getElementById("browser-lease-text"),
+    egressPill: document.getElementById("browser-egress-pill"),
     activeUrl: document.getElementById("browser-active-url"),
     takeoverBtn: document.getElementById("browser-takeover-btn"),
     handbackBtn: document.getElementById("browser-handback-btn"),
@@ -662,12 +671,49 @@ browserController = createBrowserController({
 browserController.bindEvents();
 browserController.startPolling(2500);
 
+egressController = createEgressController({
+  client,
+  onToast: showToast,
+  onBeforeOpen: () => {
+    if (vaultController.state.open) {
+      vaultController.setOpen(false);
+    }
+    if (browserController?.state.open) {
+      browserController.setOpen(false);
+    }
+  },
+  elements: {
+    chatStage: els.timeline,
+    composerForm: els.composerForm,
+    egressView: document.getElementById("egress-view"),
+    toggleEgressBtn: document.getElementById("toggle-egress-btn"),
+    closeEgressBtn: document.getElementById("egress-close-btn"),
+    refreshBtn: document.getElementById("egress-refresh-btn"),
+    headerBadge: document.getElementById("egress-active-badge"),
+    capacityChip: document.getElementById("egress-capacity-chip"),
+    nodeCountChip: document.getElementById("egress-node-count-chip"),
+    errorBanner: document.getElementById("egress-error"),
+    defaultProbeBtn: document.getElementById("egress-default-probe-btn"),
+    defaultProbeBadge: document.getElementById("egress-default-probe-badge"),
+    subForm: document.getElementById("egress-sub-form"),
+    subInput: document.getElementById("egress-sub-yaml"),
+    subApplyBtn: document.getElementById("egress-sub-apply-btn"),
+    subFeedback: document.getElementById("egress-sub-feedback"),
+    searchInput: document.getElementById("egress-node-search"),
+    slotsGrid: document.getElementById("egress-slots-grid"),
+  },
+});
+egressController.bindEvents();
+egressController.startPolling(5000);
+
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (vaultController.state.open) {
       vaultController.setOpen(false);
     } else if (browserController.state.open) {
       browserController.setOpen(false);
+    } else if (egressController.state.open) {
+      egressController.setOpen(false);
     }
   }
 });

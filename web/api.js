@@ -270,5 +270,31 @@ export function createConsoleClient(baseUrl = "") {
         body: JSON.stringify({}),
       });
     },
+    async getEgressHealth() {
+      const res = await fetch(`${root}/api/egress/health`);
+      const data = await res.json();
+      return { ok: res.ok, ...data };
+    },
+    async getEgressStatus() {
+      return requestJson("/api/egress/status");
+    },
+    async selectEgressSlot(slot, node, { probe = true } = {}) {
+      return requestJson(`/api/egress/slots/${encodeURIComponent(String(slot))}/select`, {
+        method: "POST",
+        body: JSON.stringify({ node, probe: Boolean(probe) }),
+      });
+    },
+    async probeEgressSlot(slot = 0) {
+      return requestJson(`/api/egress/slots/${encodeURIComponent(String(slot))}/probe`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
+    async applyEgressSubscription(yaml) {
+      return requestJson("/api/egress/subscription", {
+        method: "POST",
+        body: JSON.stringify({ yaml }),
+      });
+    },
   };
 }

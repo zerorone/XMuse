@@ -27,11 +27,53 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 MAX_CONCURRENT_WINDOWS = 5
+MAX_EGRESS_SLOTS = 10
+EGRESS_SLOT_PORT_BASE = 18000
 VALID_CELL_IDS: tuple[str, ...] = tuple(f"cell-0{i}" for i in range(1, MAX_CONCURRENT_WINDOWS + 1))
 DEFAULT_VIEWER_GRACE_SECONDS = 30.0
 DEFAULT_VIEWER_HEARTBEAT_TIMEOUT_SECONDS = 45.0
 
 Holder = Literal["AGENT", "HUMAN"]
+
+
+def default_egress_slot_for_cell(cell_id: str) -> int:
+    """Default cell-01..cell-05 -> Concord egress_slot 1..5."""
+    try:
+        idx = VALID_CELL_IDS.index(cell_id) + 1
+    except ValueError:
+        return 1
+    return idx
+
+
+def bound_egress_slot_for_cell(cell_id: str) -> int:
+    """Resolve the real Concord egress slot (1..10) bound to a Chrome Cell via env or default 1..5."""
+    default_slot = default_egress_slot_for_cell(cell_id)
+    proxy_raw = os.environ.get(f"XMUSE_CHROME_0{default_slot}_PROXY_URL", "").strip()
+    if proxy_raw:
+        parsed = urllib.parse.urlsplit(proxy_raw if "://" in proxy_raw else f"http://{proxy_raw}")
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if port is not None and (EGRESS_SLOT_PORT_BASE + 1) <= port <= (EGRESS_SLOT_PORT_BASE + MAX_EGRESS_SLOTS):
+            return port - EGRESS_SLOT_PORT_BASE
+    return default_slot
+
+
+def validate_egress_slot(raw_slot: Any) -> int:
+    if isinstance(raw_slot, bool):
+        raise ArbiterError(f"Invalid egress_slot {raw_slot!r}; expected integer 1..{MAX_EGRESS_SLOTS}.")
+    try:
+        slot = int(raw_slot)
+    except (TypeError, ValueError) as exc:
+        raise ArbiterError(
+            f"Invalid egress_slot {raw_slot!r}; expected integer 1..{MAX_EGRESS_SLOTS}."
+        ) from exc
+    if slot < 1 or slot > MAX_EGRESS_SLOTS:
+        raise ArbiterError(
+            f"Invalid egress_slot {slot}; expected integer between 1 and {MAX_EGRESS_SLOTS}."
+        )
+    return slot
 
 
 def _utc_now_iso(now_ts: float | None = None) -> str:
@@ -110,6 +152,12 @@ class CellLease:
     def interactive(self) -> bool:
         return self.holder == "HUMAN"
 
+    @property
+    def egress_port(self) -> int | None:
+        if self.egress_slot is None:
+            return None
+        return EGRESS_SLOT_PORT_BASE + int(self.egress_slot)
+
     def to_dict(self, *, cdp_url: str | None = None, live_view_url: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "cell_id": self.cell_id,
@@ -121,6 +169,7 @@ class CellLease:
             "url": self.url,
             "title": self.title,
             "egress_slot": self.egress_slot,
+            "egress_port": self.egress_port,
             "active": self.active,
             "opened_at": self.opened_at,
             "updated_at": self.updated_at,
@@ -207,6 +256,7 @@ class ArbiterState:
             holder: Holder = "HUMAN" if entry.get("holder") == "HUMAN" else "AGENT"
             epoch = max(1, int(entry.get("epoch", 1)))
             self._high_water_epochs[cid] = max(self._high_water_epochs.get(cid, 0), epoch)
+            loaded_slot = bound_egress_slot_for_cell(cid)
             self._cells[cid] = CellLease(
                 cell_id=cid,
                 holder=holder,
@@ -215,7 +265,7 @@ class ArbiterState:
                 vault_filled_unsubmitted=bool(entry.get("vault_filled_unsubmitted", False)),
                 url=str(entry.get("url") or "about:blank"),
                 title=str(entry.get("title") or ""),
-                egress_slot=entry.get("egress_slot"),
+                egress_slot=loaded_slot,
                 active=True,
                 opened_at=str(entry.get("opened_at") or _utc_now_iso(self._wall_clock())),
                 updated_at=str(entry.get("updated_at") or _utc_now_iso(self._wall_clock())),
@@ -305,27 +355,58 @@ class ArbiterState:
         title: str = "",
         egress_slot: int | None = None,
     ) -> dict[str, Any]:
+        validated_slot = validate_egress_slot(egress_slot) if egress_slot is not None else None
         with self._lock:
             self._reap_disconnected_viewers_locked()
+            target_id: str | None = None
+
             if cell_id is not None:
                 cell_id = cell_id.strip()
                 if cell_id not in self._valid_ids:
                     raise ArbiterError(
                         f"Invalid cell_id {cell_id!r}; expected one of {', '.join(self._valid_ids)}."
                     )
-                if cell_id in self._cells:
-                    cell = self._cells[cell_id]
-                    if url and url != "about:blank":
-                        cell.url = url
-                    if title:
-                        cell.title = title
-                    if egress_slot is not None:
-                        cell.egress_slot = egress_slot
-                    cell.updated_at = _utc_now_iso(self._wall_clock())
-                    self._persist_locked()
-                    out = self._format_cell(cell)
-                    out["created"] = False
-                    return out
+                bound_slot = bound_egress_slot_for_cell(cell_id)
+                if validated_slot is not None and validated_slot != bound_slot:
+                    raise ArbiterError(
+                        f"Cell {cell_id} is bound to egress slot {bound_slot} "
+                        f"(:{EGRESS_SLOT_PORT_BASE + bound_slot}), not slot {validated_slot}. "
+                        f"To switch this window's outbound node, call egress_select_slot(slot={bound_slot}, ...).",
+                        details={
+                            "error": "EGRESS_SLOT_MISMATCH",
+                            "cell_id": cell_id,
+                            "requested_slot": validated_slot,
+                            "bound_slot": bound_slot,
+                        },
+                    )
+                target_id = cell_id
+            elif validated_slot is not None:
+                matching = [
+                    cid for cid in self._valid_ids if bound_egress_slot_for_cell(cid) == validated_slot
+                ]
+                if not matching:
+                    raise ArbiterError(
+                        f"No Chrome cell is bound to egress slot {validated_slot} "
+                        f"(slots 6..{MAX_EGRESS_SLOTS} are reserved for app/standby egress).",
+                        details={
+                            "error": "EGRESS_SLOT_UNBOUND",
+                            "requested_slot": validated_slot,
+                        },
+                    )
+                target_id = next((cid for cid in matching if cid not in self._cells), matching[0])
+
+            if target_id is not None and target_id in self._cells:
+                cell = self._cells[target_id]
+                if url and url != "about:blank":
+                    cell.url = url
+                if title:
+                    cell.title = title
+                cell.egress_slot = bound_egress_slot_for_cell(target_id)
+                cell.updated_at = _utc_now_iso(self._wall_clock())
+                self._persist_locked()
+                out = self._format_cell(cell)
+                out["created"] = False
+                return out
 
             if len(self._cells) >= self._max_windows:
                 active = [self._format_cell(self._cells[cid]) for cid in self._valid_ids if cid in self._cells]
@@ -338,7 +419,9 @@ class ArbiterState:
                     },
                 )
 
-            target_id = cell_id or next(cid for cid in self._valid_ids if cid not in self._cells)
+            if target_id is None:
+                target_id = next(cid for cid in self._valid_ids if cid not in self._cells)
+            effective_slot = bound_egress_slot_for_cell(target_id)
             next_epoch = self._high_water_epochs.get(target_id, 0) + 1
             self._high_water_epochs[target_id] = next_epoch
             now_iso = _utc_now_iso(self._wall_clock())
@@ -350,7 +433,7 @@ class ArbiterState:
                 vault_filled_unsubmitted=False,
                 url=url or "about:blank",
                 title=title or "",
-                egress_slot=egress_slot,
+                egress_slot=effective_slot,
                 active=True,
                 opened_at=now_iso,
                 updated_at=now_iso,

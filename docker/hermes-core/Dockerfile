@@ -44,12 +44,13 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
-    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser && \
+    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser /opt/hermes/plugins/xmuse-proxy-concord && \
     chown -R xmuse:xmuse /opt/data
 
 COPY --chown=xmuse:xmuse plugins/xmuse-memory-gbrain /opt/hermes/plugins/memory/xmuse-memory-gbrain
 COPY --chown=xmuse:xmuse plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-vault-cards
 COPY --chown=xmuse:xmuse plugins/xmuse-browser /opt/hermes/plugins/xmuse-browser
+COPY --chown=xmuse:xmuse plugins/xmuse-proxy-concord /opt/hermes/plugins/xmuse-proxy-concord
 COPY --chown=xmuse:xmuse services/xmuse-token-proxy /opt/xmuse/token-proxy
 COPY --chown=xmuse:xmuse services/xmuse-arbiter /opt/xmuse/arbiter
 COPY --chown=xmuse:xmuse migrations /opt/xmuse/migrations
@@ -97,6 +98,11 @@ bpkg = pathlib.Path('/opt/hermes/plugins/xmuse-browser'); \
 bspec = importlib.util.spec_from_file_location('xmuse_browser', bpkg / '__init__.py', submodule_search_locations=[str(bpkg)]); \
 bmod = importlib.util.module_from_spec(bspec); sys.modules['xmuse_browser'] = bmod; bspec.loader.exec_module(bmod); \
 assert callable(bmod.register) and 'get_cookies' in bmod.FORBIDDEN_TOOL_NAMES; \
+epkg = pathlib.Path('/opt/hermes/plugins/xmuse-proxy-concord'); \
+espec = importlib.util.spec_from_file_location('xmuse_proxy_concord', epkg / '__init__.py', submodule_search_locations=[str(epkg)]); \
+emod = importlib.util.module_from_spec(espec); sys.modules['xmuse_proxy_concord'] = emod; espec.loader.exec_module(emod); \
+assert callable(emod.register) and 'egress_select_slot' in emod.ALLOWED_TOOL_NAMES; \
+assert 'xmuse-proxy-concord' in (cfg.get('plugins', {}).get('enabled') or []), cfg.get('plugins'); \
 wspec = importlib.util.spec_from_file_location('xmuse_web_server', '/opt/xmuse/web/server.py'); \
 web_server = importlib.util.module_from_spec(wspec); wspec.loader.exec_module(web_server); \
 assert callable(web_server.create_server)"

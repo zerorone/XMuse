@@ -58,6 +58,14 @@ export function formatCapacitySummary(activeCount, maxWindows = MAX_CONCURRENT_W
   return `${count}/${max}`;
 }
 
+export function formatCellEgressTag(cell) {
+  if (!cell || cell.egress_slot == null) return "";
+  const slot = Number(cell.egress_slot);
+  if (!Number.isInteger(slot) || slot < 1) return "";
+  const port = Number(cell.egress_port || 18000 + slot);
+  return `出口 #${slot} (:${port})`;
+}
+
 export function createBrowserController({ client, elements, onToast, onBeforeOpen }) {
   const state = {
     open: false,
@@ -136,9 +144,11 @@ export function createBrowserController({ client, elements, onToast, onBeforeOpe
 
       const stateLine = document.createElement("div");
       stateLine.className = "cell-thumb-state";
-      stateLine.textContent = cell
+      const baseState = cell
         ? (cell.holder === "HUMAN" ? "人工接管" : (cell.vault_filled_unsubmitted ? "盲填禁截" : "围观只读"))
         : "待机";
+      const egressTag = formatCellEgressTag(cell);
+      stateLine.textContent = egressTag ? `${baseState} · ${egressTag}` : baseState;
 
       card.append(topRow, urlLine, stateLine);
       card.addEventListener("click", () => {
@@ -165,6 +175,16 @@ export function createBrowserController({ client, elements, onToast, onBeforeOpe
     }
     if (elements.activeUrl) {
       elements.activeUrl.textContent = cell ? (cell.url || "about:blank") : "未选择活跃窗口";
+    }
+    if (elements.egressPill) {
+      const egressTag = formatCellEgressTag(cell);
+      if (egressTag) {
+        elements.egressPill.textContent = egressTag;
+        elements.egressPill.classList.remove("hidden");
+      } else {
+        elements.egressPill.textContent = "";
+        elements.egressPill.classList.add("hidden");
+      }
     }
 
     if (!cell) {

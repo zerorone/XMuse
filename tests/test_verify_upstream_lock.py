@@ -90,6 +90,16 @@ def _make_valid_compose() -> str:
       - xmuse-egress
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3131/health"]
+  xmuse-concord:
+    build:
+      context: ../docker/concord-sidecar
+    volumes:
+      - "${{XMUSE_DATA_DIR:-~/.xmuse}}/concord:/data/concord"
+    networks:
+      - xmuse-internal
+      - xmuse-egress
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9090/health"]
   xmuse-core:
     build:
       context: ../docker/hermes-core
@@ -117,6 +127,7 @@ def _make_valid_repo(tmp_path: Path) -> Path:
     (tmp_path / "deploy").mkdir(parents=True)
     (tmp_path / "docker" / "hermes-core").mkdir(parents=True)
     (tmp_path / "docker" / "gbrain").mkdir(parents=True)
+    (tmp_path / "docker" / "concord-sidecar").mkdir(parents=True)
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
 
     (tmp_path / "deploy" / "upstream.lock.json").write_text(
@@ -133,6 +144,15 @@ def _make_valid_repo(tmp_path: Path) -> Path:
     )
     (tmp_path / "docker" / "gbrain" / "Dockerfile").write_text(
         f"FROM oven/bun:1.4.4-slim\nARG GBRAIN_REPO=garrytan/gbrain\nARG GBRAIN_REF={VALID_SHA_B}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docker" / "concord-sidecar" / "Dockerfile").write_text(
+        "FROM alpine:3.21\n"
+        "ARG CONCORD_RELEASE_TAG=v0.1.1+3\n"
+        "ARG CONCORD_ASSET_ARM64=concord-v0.1.1.3-aarch64-unknown-linux-musl.tar.gz\n"
+        "ARG CONCORD_ASSET_AMD64=concord-v0.1.1.3-x86_64-unknown-linux-musl.tar.gz\n"
+        f"ARG CONCORD_SHA256_ARM64={VALID_SHA256_B}\n"
+        f"ARG CONCORD_SHA256_AMD64={VALID_SHA256_C}\n",
         encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
@@ -162,6 +182,11 @@ def test_concord_latest_tag_allowed_but_missing_assets_or_sha_fails(tmp_path: Pa
     lock = _make_valid_lock()
     lock["upstreams"]["concord"]["release_tag"] = "latest"
     (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    concord_df = repo / "docker" / "concord-sidecar" / "Dockerfile"
+    concord_df.write_text(
+        concord_df.read_text(encoding="utf-8").replace("v0.1.1+3", "latest"),
+        encoding="utf-8",
+    )
     assert verifier.verify_repo(repo) == []
 
     del lock["upstreams"]["concord"]["assets"]
@@ -170,6 +195,36 @@ def test_concord_latest_tag_allowed_but_missing_assets_or_sha_fails(tmp_path: Pa
     errors = verifier.verify_repo(repo)
     assert any("concord.assets" in e for e in errors)
     assert any("linux_arm64" in e for e in errors)
+
+
+def test_concord_dockerfile_pin_drift_and_compose_guards_fail(tmp_path: Path) -> None:
+    repo = _make_valid_repo(tmp_path)
+    concord_df = repo / "docker" / "concord-sidecar" / "Dockerfile"
+    concord_df.write_text(
+        concord_df.read_text(encoding="utf-8")
+        .replace("v0.1.1+3", "v0.0.1")
+        .replace(VALID_SHA256_B, "9" * 64),
+        encoding="utf-8",
+    )
+    bad_compose = (
+        _make_valid_compose()
+        .replace(
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/concord:/data/concord"',
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/concord:/tmp/wrong"',
+        )
+        .replace(
+            "    build:\n      context: ../docker/concord-sidecar",
+            '    build:\n      context: ../docker/concord-sidecar\n      args:\n        CONCORD_RELEASE_TAG: v0.1.1+3\n    ports:\n      - "127.0.0.1:17890:17890"',
+        )
+    )
+    (repo / "deploy" / "docker-compose.yml").write_text(bad_compose, encoding="utf-8")
+
+    errors = verifier.verify_repo(repo)
+    assert any("CONCORD_RELEASE_TAG" in e and "Dockerfile" in e for e in errors)
+    assert any("CONCORD_SHA256_ARM64" in e for e in errors)
+    assert any("xmuse-concord" in e and "/data/concord" in e for e in errors)
+    assert any("xmuse-concord" in e and "host ports" in e for e in errors)
+    assert any("duplicate CONCORD_RELEASE_TAG" in e for e in errors)
 
 
 def test_missing_steel_repo_null_integration_and_pg16_downgrade_fail(

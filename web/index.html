@@ -75,6 +75,14 @@
           </div>
 
           <div class="header-actions">
+            <button type="button" class="pill-btn pill-glass" id="toggle-egress-btn" aria-label="打开或返回 10 槽位网络出口网关">
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="6.2" stroke="currentColor" stroke-width="1.45" />
+                <path d="M2.8 9h12.4M9 2.8c1.9 1.7 2.8 3.8 2.8 6.2S10.9 13.5 9 15.2C7.1 13.5 6.2 11.4 6.2 9S7.1 4.5 9 2.8Z" stroke="currentColor" stroke-width="1.35" />
+              </svg>
+              <span>网络出口</span>
+              <span class="inline-count tabular" id="egress-active-badge">0/10</span>
+            </button>
             <button type="button" class="pill-btn pill-glass" id="toggle-browser-btn" aria-label="打开或返回 5-Cell 浏览器实时画面">
               <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
                 <rect x="2.4" y="3.2" width="13.2" height="11.6" rx="2.4" stroke="currentColor" stroke-width="1.45" />
@@ -263,6 +271,7 @@
               <div class="lease-status-group">
                 <span class="lease-lamp lamp-idle" id="browser-lease-lamp" aria-hidden="true"></span>
                 <span class="lease-status-text tabular" id="browser-lease-text">空闲槽位</span>
+                <span class="egress-slot-pill hidden tabular mono" id="browser-egress-pill"></span>
                 <span class="browser-active-url mono" id="browser-active-url">未选择活跃窗口</span>
               </div>
               <div class="browser-control-actions">
@@ -290,6 +299,68 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <section class="egress-stage hidden" id="egress-view" aria-label="Concord 10 槽位网络出口网关">
+          <div class="browser-topbar">
+            <div>
+              <h3 class="vault-heading">Concord 统一网络出口网关</h3>
+              <p class="vault-sub">17890 默认直连（MATCH,DIRECT） · 18001–18010 十路 Fail-Closed 独立槽位 · 换节点零重载</p>
+            </div>
+            <div class="vault-topbar-actions">
+              <span class="count-chip tabular" id="egress-capacity-chip">已分配出口 0/10</span>
+              <span class="count-chip tabular" id="egress-node-count-chip">订阅节点 0</span>
+              <button type="button" class="pill-btn pill-subtle" id="egress-refresh-btn">刷新</button>
+              <button type="button" class="pill-btn pill-glass" id="egress-close-btn">返回对话</button>
+            </div>
+          </div>
+
+          <p class="inline-error hidden" id="egress-error" role="alert"></p>
+
+          <div class="egress-default-banner">
+            <div class="egress-default-info">
+              <span class="egress-role-pill is-chrome">默认直连</span>
+              <span class="mono egress-default-port">:17890 · default-egress</span>
+              <span class="egress-default-desc">未绑定槽位的常规请求走本地直连（MATCH,DIRECT）</span>
+            </div>
+            <div class="egress-default-actions">
+              <span class="egress-ip-pill tone-idle tabular" id="egress-default-probe-badge">直连出口 · 待探测</span>
+              <button type="button" class="pill-btn pill-subtle vault-mini-btn" id="egress-default-probe-btn">探测直连 IP</button>
+            </div>
+          </div>
+
+          <form class="vault-form-glass egress-sub-card" id="egress-sub-form" autocomplete="off">
+            <div class="egress-sub-head">
+              <label class="vault-field-label" for="egress-sub-yaml">导入 / 更新外部 Clash 订阅 YAML（自动隔离 inbounds/system 并先跑 concord -t 静态预检）</label>
+              <button type="submit" class="pill-btn pill-primary vault-mini-btn" id="egress-sub-apply-btn">校验并应用订阅</button>
+            </div>
+            <textarea
+              id="egress-sub-yaml"
+              class="vault-input vault-textarea mono"
+              rows="3"
+              placeholder="粘贴包含 proxies: 列表的标准 YAML 订阅内容（仅保存在宿主机 ~/.xmuse/concord，严禁写入仓库）"
+            ></textarea>
+            <p class="egress-sub-feedback hidden" id="egress-sub-feedback" role="status"></p>
+          </form>
+
+          <div class="egress-toolbar">
+            <div class="search-capsule egress-search-capsule">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5" />
+                <path d="M12.2 12.2L15.5 15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <label class="sr-only" for="egress-node-search">按名称筛选订阅节点</label>
+              <input
+                type="search"
+                id="egress-node-search"
+                class="search-input"
+                placeholder="按名称或地区筛选订阅节点（如 HK、JP、US）..."
+              />
+            </div>
+            <span class="egress-failclosed-note">槽位 1–5 默认绑定 Chrome cell-01..05；节点删除时自动回落 REJECT 防漏</span>
+          </div>
+
+          <div class="egress-slots-grid" id="egress-slots-grid"></div>
         </section>
 
         <section class="message-timeline" id="message-timeline" aria-live="polite">

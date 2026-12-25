@@ -58,6 +58,7 @@ REQUIRED_PERSISTENT_TARGETS: dict[str, str] = {
     "xmuse-postgres": "/var/lib/postgresql",
     "xmuse-gbrain": "/data/gbrain",
     "xmuse-core": "/opt/data",
+    "xmuse-concord": "/data/concord",
 }
 
 
@@ -352,6 +353,10 @@ def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[st
                 )
         _check_internal_only_service("xmuse-postgres", pg_svc, networks, errors)
 
+    concord_svc = services.get("xmuse-concord")
+    if isinstance(concord_svc, dict) and concord_svc.get("ports"):
+        errors.append("compose: xmuse-concord must not expose host ports")
+
     for svc_name, svc_cfg in services.items():
         if not isinstance(svc_cfg, dict):
             continue
@@ -366,7 +371,15 @@ def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[st
 
         build_cfg = svc_cfg.get("build")
         if isinstance(build_cfg, dict) and isinstance(build_cfg.get("args"), dict):
-            for forbidden_arg in ("HERMES_REF", "GBRAIN_REF"):
+            for forbidden_arg in (
+                "HERMES_REF",
+                "GBRAIN_REF",
+                "CONCORD_RELEASE_TAG",
+                "CONCORD_ASSET_ARM64",
+                "CONCORD_ASSET_AMD64",
+                "CONCORD_SHA256_ARM64",
+                "CONCORD_SHA256_AMD64",
+            ):
                 if forbidden_arg in build_cfg["args"]:
                     errors.append(
                         f"compose: service {svc_name} must not duplicate {forbidden_arg} in build.args"
@@ -414,6 +427,31 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
             repo_root / "docker" / "gbrain" / "Dockerfile",
             "GBRAIN_REF",
             upstreams.get("gbrain", {}).get("ref"),
+        ),
+        (
+            repo_root / "docker" / "concord-sidecar" / "Dockerfile",
+            "CONCORD_RELEASE_TAG",
+            upstreams.get("concord", {}).get("release_tag"),
+        ),
+        (
+            repo_root / "docker" / "concord-sidecar" / "Dockerfile",
+            "CONCORD_ASSET_ARM64",
+            (upstreams.get("concord", {}).get("assets") or {}).get("linux_arm64"),
+        ),
+        (
+            repo_root / "docker" / "concord-sidecar" / "Dockerfile",
+            "CONCORD_ASSET_AMD64",
+            (upstreams.get("concord", {}).get("assets") or {}).get("linux_amd64"),
+        ),
+        (
+            repo_root / "docker" / "concord-sidecar" / "Dockerfile",
+            "CONCORD_SHA256_ARM64",
+            (upstreams.get("concord", {}).get("sha256") or {}).get("linux_arm64"),
+        ),
+        (
+            repo_root / "docker" / "concord-sidecar" / "Dockerfile",
+            "CONCORD_SHA256_AMD64",
+            (upstreams.get("concord", {}).get("sha256") or {}).get("linux_amd64"),
         ),
     ]
     errors: list[str] = []

@@ -54,7 +54,7 @@ jobs:
       - name: Run verifier, plugin, and web unit tests
         run: |
           pytest -q tests/
-          node --test tests/web/test_api.mjs tests/web/test_vault_ui.mjs tests/web/test_browser_ui.mjs tests/gbrain/test_maintenance.mjs
+          node --test tests/web/test_api.mjs tests/web/test_vault_ui.mjs tests/web/test_browser_ui.mjs tests/web/test_egress_ui.mjs tests/gbrain/test_maintenance.mjs
 
       - name: Validate Docker Compose configuration
         run: docker compose -f deploy/docker-compose.yml config -q
@@ -147,3 +147,55 @@ jobs:
             PATCHRIGHT_VERSION=${{ steps.lock.outputs.patchright_version }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+  build-concord-sidecar:
+    name: Build xmuse-concord GPL-3.0 sidecar (${{ matrix.arch }})
+    needs: contracts-and-leak-guards
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read pinned Concord release tag, assets, and SHA256 digests from deploy/upstream.lock.json
+        id: lock
+        run: |
+          python3 - <<'PY' >> "${GITHUB_OUTPUT}"
+          import json
+          c = json.load(open("deploy/upstream.lock.json"))["upstreams"]["concord"]
+          print(f"repo={c['repo']}")
+          print(f"release_tag={c['release_tag']}")
+          print(f"asset_arm64={c['assets']['linux_arm64']}")
+          print(f"asset_amd64={c['assets']['linux_amd64']}")
+          print(f"sha256_arm64={c['sha256']['linux_arm64']}")
+          print(f"sha256_amd64={c['sha256']['linux_amd64']}")
+          PY
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build xmuse-concord for ${{ matrix.platform }} (dry-run + real-binary I4 self-check)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker/concord-sidecar
+          file: docker/concord-sidecar/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          build-args: |
+            CONCORD_REPO=${{ steps.lock.outputs.repo }}
+            CONCORD_RELEASE_TAG=${{ steps.lock.outputs.release_tag }}
+            CONCORD_ASSET_ARM64=${{ steps.lock.outputs.asset_arm64 }}
+            CONCORD_ASSET_AMD64=${{ steps.lock.outputs.asset_amd64 }}
+            CONCORD_SHA256_ARM64=${{ steps.lock.outputs.sha256_arm64 }}
+            CONCORD_SHA256_AMD64=${{ steps.lock.outputs.sha256_amd64 }}
+          cache-from: type=gha,scope=xmuse-concord-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=xmuse-concord-${{ matrix.arch }}

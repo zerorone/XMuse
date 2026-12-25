@@ -1,0 +1,14 @@
+name: xmuse-proxy-concord
+label: XMuse Concord 10-Slot Fail-Closed Egress
+kind: standalone
+version: 0.1.0
+description: >
+  Internal JSON-RPC 2.0 control plugin for the isolated Concord egress gateway:
+  default DIRECT on 17890 plus 10 Fail-Closed proxy slots on 18001..18010 with
+  zero-reload node switching, targeted slot connection cleanup, and IP probing.
+author: XMuse
+requires_hermes: ">=0.24.0"
+provides_tools:
+  - egress_list_slots
+  - egress_select_slot
+  - egress_probe_ip

@@ -66,6 +66,11 @@ _ALLOWED_VAULT_PREFIXES = (
     "/api/vault/audit",
 )
 _ALLOWED_BROWSER_PREFIXES = ("/api/browser/cells",)
+_ALLOWED_EGRESS_PREFIXES = (
+    "/api/egress/status",
+    "/api/egress/slots",
+    "/api/egress/subscription",
+)
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
@@ -89,29 +94,41 @@ def _is_allowed_browser_path(path: str) -> bool:
     return _is_allowed_prefix(path, _ALLOWED_BROWSER_PREFIXES)
 
 
-def _vault_upstream_path(raw_path: str) -> str:
+def _is_allowed_egress_path(path: str) -> bool:
+    return _is_allowed_prefix(path, _ALLOWED_EGRESS_PREFIXES)
+
+
+def _rewrite_upstream_path(raw_path: str, *, strip_prefix: str, upstream_prefix: str = "") -> str:
     parsed = urllib.parse.urlsplit(raw_path)
     normalized = posixpath.normpath(parsed.path)
-    suffix = normalized[len("/api/vault") :]
-    target = f"/admin{suffix}"
+    suffix = normalized[len(strip_prefix) :]
+    target = f"{upstream_prefix}{suffix}" if upstream_prefix else (suffix or "/")
     if parsed.query:
         target = f"{target}?{parsed.query}"
     return target
+
+
+def _vault_upstream_path(raw_path: str) -> str:
+    return _rewrite_upstream_path(raw_path, strip_prefix="/api/vault", upstream_prefix="/admin")
 
 
 def _browser_upstream_path(raw_path: str) -> str:
-    parsed = urllib.parse.urlsplit(raw_path)
-    normalized = posixpath.normpath(parsed.path)
-    suffix = normalized[len("/api/browser") :]
-    target = suffix or "/"
-    if parsed.query:
-        target = f"{target}?{parsed.query}"
-    return target
+    return _rewrite_upstream_path(raw_path, strip_prefix="/api/browser")
+
+
+def _egress_upstream_path(raw_path: str) -> str:
+    return _rewrite_upstream_path(raw_path, strip_prefix="/api")
 
 
 def _resolve_arbiter_token(explicit_token: str | None) -> str:
     return _resolve_secret_env_or_file(
         explicit_token, "XMUSE_ARBITER_TOKEN", "XMUSE_ARBITER_TOKEN_FILE"
+    )
+
+
+def _resolve_concord_rpc_secret(explicit_secret: str | None) -> str:
+    return _resolve_secret_env_or_file(
+        explicit_secret, "CONCORD_RPC_SECRET", "CONCORD_RPC_SECRET_FILE"
     )
 
 
@@ -205,6 +222,7 @@ def _proxy_json_upstream(
     target_path: str,
     body: bytes | None = None,
     error_code: str = "vault_upstream_unreachable",
+    timeout_s: float = 15.0,
 ) -> None:
     if method == "GET" and (handler.headers.get("Upgrade") or "").strip().lower() == "websocket":
         _tunnel_ws_upstream(
@@ -221,7 +239,7 @@ def _proxy_json_upstream(
     conn_cls = (
         http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
-    conn = conn_cls(host, port, timeout=15)
+    conn = conn_cls(host, port, timeout=timeout_s)
     headers: dict[str, str] = {"Accept": handler.headers.get("Accept", "application/json")}
     req_host = (handler.headers.get("Host") or "").strip()
     if req_host:
@@ -384,6 +402,8 @@ def create_server(
     vault_admin_token: str | None = None,
     arbiter_url: str | None = None,
     arbiter_token: str | None = None,
+    concord_url: str | None = None,
+    concord_secret: str | None = None,
     web_root: Path = WEB_ROOT,
 ) -> ThreadingHTTPServer:
     resolved_hermes = (
@@ -401,6 +421,11 @@ def create_server(
         arbiter_url
         if arbiter_url is not None
         else os.environ.get("XMUSE_ARBITER_URL", "http://xmuse-arbiter:8660")
+    ).rstrip("/")
+    resolved_concord = (
+        concord_url
+        if concord_url is not None
+        else os.environ.get("XMUSE_CONCORD_RPC_URL", "http://xmuse-concord:9090")
     ).rstrip("/")
     resolved_status_dir = (
         gbrain_status_dir
@@ -429,6 +454,9 @@ def create_server(
 
     def _get_arbiter_token() -> str:
         return _resolve_arbiter_token(arbiter_token)
+
+    def _get_concord_secret() -> str:
+        return _resolve_concord_rpc_secret(concord_secret)
 
     class ConsoleHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -592,6 +620,29 @@ def create_server(
                 )
                 return
 
+            if path == "/api/egress/health":
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_concord,
+                    bearer_token="",
+                    method="GET",
+                    target_path="/health",
+                    error_code="concord_upstream_unreachable",
+                )
+                return
+
+            if _is_allowed_egress_path(path):
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_concord,
+                    bearer_token=_get_concord_secret(),
+                    method="GET",
+                    target_path=_egress_upstream_path(self.path),
+                    error_code="concord_upstream_unreachable",
+                    timeout_s=20.0,
+                )
+                return
+
             if _is_allowed_hermes_path(path):
                 _proxy_hermes_request(
                     self,
@@ -606,6 +657,21 @@ def create_server(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlsplit(self.path)
+            if _is_allowed_egress_path(parsed.path):
+                body = self._read_body()
+                if body is None:
+                    return
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_concord,
+                    bearer_token=_get_concord_secret(),
+                    method="POST",
+                    target_path=_egress_upstream_path(self.path),
+                    body=body,
+                    error_code="concord_upstream_unreachable",
+                    timeout_s=20.0,
+                )
+                return
             if _is_allowed_browser_path(parsed.path):
                 body = self._read_body()
                 if body is None:

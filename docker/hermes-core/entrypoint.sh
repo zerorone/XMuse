@@ -66,9 +66,12 @@ has_xmuse_vault_enabled = isinstance(xmuse_vault_cfg, dict) and xmuse_vault_cfg.
 
 plugins_cfg = data.get("plugins")
 enabled_plugins = plugins_cfg.get("enabled") if isinstance(plugins_cfg, dict) else None
-has_browser_plugin_enabled = isinstance(enabled_plugins, list) and "xmuse-browser" in enabled_plugins
+required_plugins = ("xmuse-browser", "xmuse-proxy-concord")
+has_required_plugins = isinstance(enabled_plugins, list) and all(
+    name in enabled_plugins for name in required_plugins
+)
 
-if not has_xmuse_vault_enabled or not has_browser_plugin_enabled:
+if not has_xmuse_vault_enabled or not has_required_plugins:
     from ruamel.yaml import YAML
 
     yaml = YAML()
@@ -83,8 +86,9 @@ if not has_xmuse_vault_enabled or not has_browser_plugin_enabled:
         doc["plugins"] = {}
     if not isinstance(doc["plugins"].get("enabled"), list):
         doc["plugins"]["enabled"] = []
-    if "xmuse-browser" not in doc["plugins"]["enabled"]:
-        doc["plugins"]["enabled"].append("xmuse-browser")
+    for plugin_name in required_plugins:
+        if plugin_name not in doc["plugins"]["enabled"]:
+            doc["plugins"]["enabled"].append(plugin_name)
     tmp = cfg_path.with_suffix(".yaml.tmp")
     with tmp.open("w", encoding="utf-8") as fh:
         yaml.dump(doc, fh)

@@ -427,7 +427,13 @@ def register(ctx: Any, *, controller: XMuseBrowserController | None = None) -> N
                     "properties": {
                         "cell_id": {"type": "string", "description": "Optional explicit cell-01..cell-05"},
                         "url": {"type": "string", "description": "Optional initial URL to open"},
-                        "egress_slot": {"type": "integer", "description": "Optional Concord egress slot 1..10"},
+                        "egress_slot": {
+                            "type": "integer",
+                            "description": (
+                                "Optional Concord egress slot bound to a Chrome cell "
+                                "(default 1..5 map to cell-01..05; slots 6..10 are app/standby slots)"
+                            ),
+                        },
                     },
                     "required": [],
                 },
