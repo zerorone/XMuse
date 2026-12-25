@@ -1,0 +1,90 @@
+name: xmuse
+
+services:
+  xmuse-postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    restart: unless-stopped
+    shm_size: 1g
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-xmuse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-local-env}
+      POSTGRES_DB: ${POSTGRES_DB:-xmuse}
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql/data"
+    networks:
+      - xmuse-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-xmuse} -d ${POSTGRES_DB:-xmuse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  xmuse-gbrain:
+    build:
+      context: ../docker/gbrain
+      args:
+        GBRAIN_REF: aa9f1384a6ea3c8cff36b2b1fa886df7a7e70416
+    image: ${XMUSE_GBRAIN_IMAGE:-ghcr.io/zerorone/xmuse-gbrain:dev}
+    restart: unless-stopped
+    depends_on:
+      xmuse-postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      GBRAIN_HOME: /data/gbrain
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain:/data/gbrain"
+    networks:
+      - xmuse-internal
+      - xmuse-egress
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3131/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  xmuse-core:
+    build:
+      context: ../docker/hermes-core
+      args:
+        HERMES_REF: 789b19489a7006db4804c1f92ba24b3995e10291
+    image: ${XMUSE_CORE_IMAGE:-ghcr.io/zerorone/xmuse-core:dev}
+    restart: unless-stopped
+    depends_on:
+      xmuse-postgres:
+        condition: service_healthy
+      xmuse-gbrain:
+        condition: service_healthy
+    environment:
+      HERMES_HOME: /opt/data
+      XMUSE_GBRAIN_URL: http://xmuse-gbrain:3131
+      XMUSE_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      XMUSE_MAX_CONCURRENT_WINDOWS: ${XMUSE_MAX_CONCURRENT_WINDOWS:-5}
+      XMUSE_MAX_EGRESS_SLOTS: ${XMUSE_MAX_EGRESS_SLOTS:-10}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      QQ_APP_ID: ${QQ_APP_ID:-}
+      QQ_CLIENT_SECRET: ${QQ_CLIENT_SECRET:-}
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/hermes:/opt/data"
+    ports:
+      - "127.0.0.1:${XMUSE_WEB_PORT:-8080}:8080"
+    networks:
+      - xmuse-internal
+      - xmuse-egress
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import hermes_cli.main"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+networks:
+  xmuse-internal:
+    internal: true
+  xmuse-browser-net:
+    internal: true
+  xmuse-egress:
+    driver: bridge

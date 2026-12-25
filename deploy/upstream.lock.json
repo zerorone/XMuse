@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "upstreams": {
+    "hermes_agent": {
+      "repo": "NousResearch/hermes-agent",
+      "license": "MIT",
+      "ref": "789b19489a7006db4804c1f92ba24b3995e10291",
+      "integration": "pip-install-in-core-image"
+    },
+    "gbrain": {
+      "repo": "garrytan/gbrain",
+      "license": "MIT",
+      "ref": "aa9f1384a6ea3c8cff36b2b1fa886df7a7e70416",
+      "integration": "dedicated-http-daemon-image"
+    },
+    "steel_browser": {
+      "repo": "steel-dev/steel-browser",
+      "license": "Apache-2.0",
+      "image": "ghcr.io/steel-dev/steel-browser@sha256:024ff01ae9f92cd953a8d287ce5dee4bbd9bf5e3453f7e472bb581362cee713d",
+      "integration": "compose-5-cell-pool"
+    },
+    "patchright": {
+      "repo": "Kaliiiiiiiiii-Vinyzu/patchright",
+      "license": "Apache-2.0",
+      "version": "1.64.4",
+      "integration": "python-dep-in-browser-plugin"
+    },
+    "concord": {
+      "repo": "concord-net/concord",
+      "license": "GPL-3.0-or-later",
+      "release_tag": "v0.1.1+3",
+      "assets": {
+        "linux_arm64": "concord-v0.1.1.3-aarch64-unknown-linux-musl.tar.gz",
+        "linux_amd64": "concord-v0.1.1.3-x86_64-unknown-linux-musl.tar.gz"
+      },
+      "sha256": {
+        "linux_arm64": "b719544edbfd738bdb9582b32f2dc68800036606dc4ff15b57f9fc19280966a7",
+        "linux_amd64": "1f85177be6808a7234d942f03fffb730a955ac2160d0ca9c3426abd50faae066"
+      },
+      "integration": "isolated-gpl3-sidecar-image"
+    },
+    "postgres_pgvector": {
+      "image": "pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30",
+      "integration": "compose-database"
+    }
+  }
+}

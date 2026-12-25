@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  pull_request:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts-and-leak-guards:
+    name: Lockfile, Compose, and Leak Guards
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for gitleaks)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install test runner
+        run: python3 -m pip install --no-cache-dir pytest
+
+      - name: Verify upstream lockfile, isolation, compose invariants, and CI pins
+        run: python3 scripts/verify_upstream_lock.py
+
+      - name: Run verifier unit tests (positive and negative cases)
+        run: pytest -q tests/
+
+      - name: Validate Docker Compose configuration
+        run: docker compose -f deploy/docker-compose.yml config -q
+
+      - name: Run gitleaks secret scan (pinned v8.30.1 + SHA256)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VER="8.30.1"
+          GITLEAKS_TAR="gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz"
+          GITLEAKS_SHA="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "${tmpdir}"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/${GITLEAKS_TAR}" \
+            -o "${tmpdir}/${GITLEAKS_TAR}"
+          printf '%s  %s\n' "${GITLEAKS_SHA}" "${tmpdir}/${GITLEAKS_TAR}" | sha256sum -c -
+          tar -xzf "${tmpdir}/${GITLEAKS_TAR}" -C "${tmpdir}" gitleaks
+          "${tmpdir}/gitleaks" git --verbose --redact --exit-code 1
+
+      - name: Scan git history and working tree for proxy subscription URIs
+        run: |
+          set -euo pipefail
+          PATTERN='(ss|ssr|vmess|vless|trojan|hysteria2?|tuic|wireguard)://[A-Za-z0-9@._%+:=-]{3,}'
+          if git grep -n -I -E -i "${PATTERN}" -- ':(exclude)tests/**'; then
+            echo "ERROR: proxy subscription URI found in tracked files." >&2
+            exit 1
+          fi
+          echo "OK: no proxy subscription URIs detected in tracked files."
+
+  build-images:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    needs: contracts-and-leak-guards
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: xmuse-core
+            context: docker/hermes-core
+            lock_key: hermes_agent
+            arg_name: HERMES_REF
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: xmuse-core
+            context: docker/hermes-core
+            lock_key: hermes_agent
+            arg_name: HERMES_REF
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: xmuse-gbrain
+            context: docker/gbrain
+            lock_key: gbrain
+            arg_name: GBRAIN_REF
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: xmuse-gbrain
+            context: docker/gbrain
+            lock_key: gbrain
+            arg_name: GBRAIN_REF
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read pinned upstream ref from deploy/upstream.lock.json
+        id: lock
+        run: |
+          REF="$(python3 -c 'import json,sys; d=json.load(open("deploy/upstream.lock.json")); print(d["upstreams"][sys.argv[1]]["ref"])' "${{ matrix.lock_key }}")"
+          echo "ref=${REF}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build ${{ matrix.image }} for ${{ matrix.platform }} (dry-run + GHA cache)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          build-args: |
+            ${{ matrix.arg_name }}=${{ steps.lock.outputs.ref }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
