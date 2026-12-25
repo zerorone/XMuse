@@ -212,7 +212,7 @@ def test_hermes_sessions_and_sse_stream_proxy(web_stack) -> None:
 
 def test_memory_search_redacts_secrets_and_blocks_writes(web_stack) -> None:
     base, upstream = web_stack
-    secret = "sk-proj-secret1234567890abcdef"
+    secret = "-".join(["sk", "proj", "0" * 24])
     query = urllib.parse.urlencode({"q": f"Mac Mini key {secret}", "limit": "5"})
     with urllib.request.urlopen(f"{base}/api/memory/search?{query}") as resp:
         data = json.loads(resp.read().decode("utf-8"))

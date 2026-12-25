@@ -14,3 +14,9 @@ description = "Synthetic negative-test fixtures in initial Ticket 01 commit befo
 condition = "AND"
 commits = ["af262a230822004afdd1e91d3738b2d329ea6959"]
 paths = ['''^tests/test_verify_upstream_lock\.py$''']
+
+[[allowlists]]
+description = "Synthetic redaction fixture in Ticket 02 commit before dynamic test token assembly"
+condition = "AND"
+commits = ["edc6c81315d9458eaa6c2acac7d753b079c33f94"]
+paths = ['''^tests/web/test_web_console\.py$''']

@@ -250,8 +250,8 @@ def test_egress_redaction_strips_secrets_before_http_calls(tmp_path: Path) -> No
         provider = mod.XMuseGBrainMemoryProvider(gbrain_url=srv.url)
         provider.initialize("sess-redact", hermes_home=str(tmp_path), platform="web")
 
-        secret_key = "sk-proj-" + "AbCdEf1234567890XyZ987654321"
-        gh_token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        secret_key = "-".join(["sk", "proj", "0" * 24])
+        gh_token = "_".join(["ghp", "a" * 36])
         provider.sync_turn(
             f"Use key {secret_key} and https://api.example.com/v1?api_key=supersecret999",
             f"Saved token {gh_token} for user",

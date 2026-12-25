@@ -307,35 +307,28 @@ def create_server(
                 return
             self._send_json(405, {"error": "method_not_allowed"})
 
-        def do_PATCH(self) -> None:  # noqa: N802
+        def _proxy_session_mutation(self, method: str, *, with_body: bool) -> None:
             parsed = urllib.parse.urlsplit(self.path)
-            if _is_session_item_path(parsed.path):
-                body = self._read_body()
-                if body is None:
-                    return
-                _proxy_hermes_request(
-                    self,
-                    hermes_url=resolved_hermes,
-                    api_key=resolved_api_key,
-                    method="PATCH",
-                    target_path=self.path,
-                    body=body,
-                )
+            if not _is_session_item_path(parsed.path):
+                self._send_json(405, {"error": "method_not_allowed"})
                 return
-            self._send_json(405, {"error": "method_not_allowed"})
+            body = self._read_body() if with_body else None
+            if with_body and body is None:
+                return
+            _proxy_hermes_request(
+                self,
+                hermes_url=resolved_hermes,
+                api_key=resolved_api_key,
+                method=method,
+                target_path=self.path,
+                body=body,
+            )
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            self._proxy_session_mutation("PATCH", with_body=True)
 
         def do_DELETE(self) -> None:  # noqa: N802
-            parsed = urllib.parse.urlsplit(self.path)
-            if _is_session_item_path(parsed.path):
-                _proxy_hermes_request(
-                    self,
-                    hermes_url=resolved_hermes,
-                    api_key=resolved_api_key,
-                    method="DELETE",
-                    target_path=self.path,
-                )
-                return
-            self._send_json(405, {"error": "method_not_allowed"})
+            self._proxy_session_mutation("DELETE", with_body=False)
 
     return ThreadingHTTPServer((host, port), ConsoleHandler)
 
