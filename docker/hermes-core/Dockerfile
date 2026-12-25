@@ -48,6 +48,7 @@ COPY --chmod=0755 docker/hermes-core/entrypoint.sh /opt/xmuse/entrypoint.sh
 
 RUN /opt/hermes/.venv/bin/python -c "\
 import importlib.util, pathlib, sys; \
+sys.path.insert(0, '/opt/hermes'); \
 pkg = pathlib.Path('/opt/hermes/plugins/memory/xmuse-memory-gbrain'); \
 spec = importlib.util.spec_from_file_location('xmuse_memory_gbrain', pkg / '__init__.py', submodule_search_locations=[str(pkg)]); \
 mod = importlib.util.module_from_spec(spec); sys.modules['xmuse_memory_gbrain'] = mod; spec.loader.exec_module(mod); \
