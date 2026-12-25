@@ -46,7 +46,7 @@ jobs:
           python-version: "3.14"
 
       - name: Install test runner
-        run: python3 -m pip install --no-cache-dir pytest
+        run: python3 -m pip install --no-cache-dir pytest ruamel.yaml
 
       - name: Verify upstream lockfile, isolation, compose invariants, and CI pins
         run: python3 scripts/verify_upstream_lock.py
