@@ -128,7 +128,7 @@ def _make_valid_repo(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (tmp_path / "docker" / "hermes-core" / "Dockerfile").write_text(
-        f"FROM python:3.14-slim\nARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\n",
+        f"FROM python:3.14-slim\nARG HERMES_REPO=NousResearch/hermes-agent\nARG HERMES_REF={VALID_SHA_A}\nARG PATCHRIGHT_VERSION=1.64.4\n",
         encoding="utf-8",
     )
     (tmp_path / "docker" / "gbrain" / "Dockerfile").write_text(

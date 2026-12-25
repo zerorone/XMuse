@@ -39,3 +39,8 @@ vault:
   # I2: Enable XMuse Credential Card Vault plugin login backend (out-of-band 3-state approval).
   xmuse_vault:
     enabled: true
+
+plugins:
+  # I2/I3: Explicitly opt in to bundled standalone XMuse browser plugin (pruned Patchright tool surface).
+  enabled:
+    - xmuse-browser

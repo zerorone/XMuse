@@ -1,0 +1,20 @@
+name: xmuse-browser
+label: XMuse 5-Cell Steel Browser (Patchright)
+kind: standalone
+version: 0.1.0
+description: >
+  Pruned Patchright CDP browser plugin for XMuse 5-Cell Steel Chrome pool with
+  monotonic epoch lease fencing, transient sensitive-input CSS masking, and
+  out-of-band Vault blind-fill login (zero plaintext in LLM context/logs/screenshots).
+author: XMuse
+requires_hermes: ">=0.24.0"
+provides_tools:
+  - browser_open_cell
+  - browser_list_cells
+  - browser_close_cell
+  - browser_navigate
+  - browser_click
+  - browser_type
+  - browser_snapshot
+  - browser_screenshot
+  - browser_blind_fill

@@ -178,7 +178,7 @@ export function buildCardUpdatePayload(input) {
   return payload;
 }
 
-export function createVaultController({ client, elements, onToast }) {
+export function createVaultController({ client, elements, onToast, onBeforeOpen }) {
   const state = {
     open: false,
     activeTab: "cards",
@@ -258,6 +258,9 @@ export function createVaultController({ client, elements, onToast }) {
 
   function setOpen(nextOpen) {
     state.open = Boolean(nextOpen);
+    if (state.open) {
+      onBeforeOpen?.();
+    }
     elements.chatStage?.classList.toggle("hidden", state.open);
     elements.composerForm?.classList.toggle("hidden", state.open);
     elements.vaultView?.classList.toggle("hidden", !state.open);

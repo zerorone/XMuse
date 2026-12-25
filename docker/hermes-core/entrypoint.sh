@@ -63,7 +63,12 @@ mod.assert_builtin_memory_disabled(data)
 vault_cfg = data.get("vault")
 xmuse_vault_cfg = vault_cfg.get("xmuse_vault") if isinstance(vault_cfg, dict) else None
 has_xmuse_vault_enabled = isinstance(xmuse_vault_cfg, dict) and xmuse_vault_cfg.get("enabled") is True
-if not has_xmuse_vault_enabled:
+
+plugins_cfg = data.get("plugins")
+enabled_plugins = plugins_cfg.get("enabled") if isinstance(plugins_cfg, dict) else None
+has_browser_plugin_enabled = isinstance(enabled_plugins, list) and "xmuse-browser" in enabled_plugins
+
+if not has_xmuse_vault_enabled or not has_browser_plugin_enabled:
     from ruamel.yaml import YAML
 
     yaml = YAML()
@@ -74,6 +79,12 @@ if not has_xmuse_vault_enabled:
     if not isinstance(doc["vault"].get("xmuse_vault"), dict):
         doc["vault"]["xmuse_vault"] = {}
     doc["vault"]["xmuse_vault"]["enabled"] = True
+    if not isinstance(doc.get("plugins"), dict):
+        doc["plugins"] = {}
+    if not isinstance(doc["plugins"].get("enabled"), list):
+        doc["plugins"]["enabled"] = []
+    if "xmuse-browser" not in doc["plugins"]["enabled"]:
+        doc["plugins"]["enabled"].append("xmuse-browser")
     tmp = cfg_path.with_suffix(".yaml.tmp")
     with tmp.open("w", encoding="utf-8") as fh:
         yaml.dump(doc, fh)

@@ -357,6 +357,12 @@ def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[st
             continue
         if any(tok in svc_name.lower() for tok in BROWSER_SERVICE_TOKENS):
             _check_internal_only_service(svc_name, svc_cfg, networks, errors)
+            if lock_data and isinstance(lock_data.get("upstreams"), dict):
+                expected_steel = lock_data["upstreams"].get("steel_browser", {}).get("image")
+                if expected_steel and svc_cfg.get("image") != expected_steel:
+                    errors.append(
+                        f"compose: {svc_name} image must match deploy/upstream.lock.json"
+                    )
 
         build_cfg = svc_cfg.get("build")
         if isinstance(build_cfg, dict) and isinstance(build_cfg.get("args"), dict):
@@ -393,6 +399,11 @@ def verify_dockerfile_pins(repo_root: Path, lock_data: dict[str, Any] | None) ->
             repo_root / "docker" / "hermes-core" / "Dockerfile",
             "HERMES_REF",
             upstreams.get("hermes_agent", {}).get("ref"),
+        ),
+        (
+            repo_root / "docker" / "hermes-core" / "Dockerfile",
+            "PATCHRIGHT_VERSION",
+            upstreams.get("patchright", {}).get("version"),
         ),
         (
             repo_root / "docker" / "gbrain" / "Dockerfile",

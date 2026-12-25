@@ -1,4 +1,5 @@
 import { createConsoleClient } from "./api.js";
+import { createBrowserController } from "./src/features/browser/browser.js";
 import { createVaultController } from "./src/features/vault/vault.js";
 
 const client = createConsoleClient("");
@@ -570,9 +571,16 @@ initAmbientParticles();
 void loadSessions();
 void refreshMemoryHealth();
 
+let browserController = null;
+
 const vaultController = createVaultController({
   client,
   onToast: showToast,
+  onBeforeOpen: () => {
+    if (browserController?.state.open) {
+      browserController.setOpen(false);
+    }
+  },
   elements: {
     chatStage: els.timeline,
     composerForm: els.composerForm,
@@ -618,8 +626,48 @@ const vaultController = createVaultController({
 vaultController.bindEvents();
 vaultController.startPolling(1500);
 
+browserController = createBrowserController({
+  client,
+  onToast: showToast,
+  onBeforeOpen: () => {
+    if (vaultController.state.open) {
+      vaultController.setOpen(false);
+    }
+  },
+  elements: {
+    chatStage: els.timeline,
+    composerForm: els.composerForm,
+    browserView: document.getElementById("browser-view"),
+    toggleBrowserBtn: document.getElementById("toggle-browser-btn"),
+    closeBrowserBtn: document.getElementById("browser-close-view-btn"),
+    refreshBtn: document.getElementById("browser-refresh-btn"),
+    headerBadge: document.getElementById("browser-active-badge"),
+    capacityChip: document.getElementById("browser-capacity-chip"),
+    urlInput: document.getElementById("browser-open-url"),
+    openCellBtn: document.getElementById("browser-open-cell-btn"),
+    errorBanner: document.getElementById("browser-error"),
+    cellStrip: document.getElementById("browser-cell-strip"),
+    leaseLamp: document.getElementById("browser-lease-lamp"),
+    leaseText: document.getElementById("browser-lease-text"),
+    activeUrl: document.getElementById("browser-active-url"),
+    takeoverBtn: document.getElementById("browser-takeover-btn"),
+    handbackBtn: document.getElementById("browser-handback-btn"),
+    closeCellBtn: document.getElementById("browser-close-cell-btn"),
+    emptyStage: document.getElementById("browser-empty-stage"),
+    frameWrap: document.getElementById("browser-frame-wrap"),
+    liveFrame: document.getElementById("browser-live-frame"),
+    watchShield: document.getElementById("browser-watch-shield"),
+  },
+});
+browserController.bindEvents();
+browserController.startPolling(2500);
+
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && vaultController.state.open) {
-    vaultController.setOpen(false);
+  if (event.key === "Escape") {
+    if (vaultController.state.open) {
+      vaultController.setOpen(false);
+    } else if (browserController.state.open) {
+      browserController.setOpen(false);
+    }
   }
 });

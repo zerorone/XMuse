@@ -2,6 +2,7 @@ FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c7
 
 ARG HERMES_REPO=zerorone/hermes-agent
 ARG HERMES_REF=0e1771540f963b22b9461432bab426c00d7515c6
+ARG PATCHRIGHT_VERSION=1.64.4
 
 LABEL org.opencontainers.image.title="XMuse Core (Hermes Agent)" \
       org.opencontainers.image.source="https://github.com/zerorone/XMuse" \
@@ -36,17 +37,21 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
       --sealed && \
     rm -rf /opt/hermes/uv-cache /opt/hermes/.venv/.lock && \
     chmod 0644 /opt/hermes/tools/facts.json && \
-    /usr/local/bin/python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps "psycopg[binary]==3.3.11" && \
-    /opt/hermes/.venv/bin/python -c "import hermes_cli.main, agent, gateway.status, psycopg" && \
+    /usr/local/bin/python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps \
+      "psycopg[binary]==3.3.11" \
+      "patchright==${PATCHRIGHT_VERSION}" && \
+    /opt/hermes/.venv/bin/python -c "import hermes_cli.main, agent, gateway.status, psycopg, patchright" && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
-    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards && \
+    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain /opt/hermes/plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-browser && \
     chown -R xmuse:xmuse /opt/data
 
 COPY --chown=xmuse:xmuse plugins/xmuse-memory-gbrain /opt/hermes/plugins/memory/xmuse-memory-gbrain
 COPY --chown=xmuse:xmuse plugins/xmuse-vault-cards /opt/hermes/plugins/xmuse-vault-cards
+COPY --chown=xmuse:xmuse plugins/xmuse-browser /opt/hermes/plugins/xmuse-browser
 COPY --chown=xmuse:xmuse services/xmuse-token-proxy /opt/xmuse/token-proxy
+COPY --chown=xmuse:xmuse services/xmuse-arbiter /opt/xmuse/arbiter
 COPY --chown=xmuse:xmuse migrations /opt/xmuse/migrations
 COPY --chown=xmuse:xmuse config/hermes/config.yaml.tmpl /opt/xmuse/config.yaml.tmpl
 COPY --chown=xmuse:xmuse web /opt/xmuse/web
@@ -84,6 +89,14 @@ assert callable(_email_xoauth2.fetch_vault_access_token) and callable(_email_xoa
 pspec = importlib.util.spec_from_file_location('xmuse_token_proxy_server', '/opt/xmuse/token-proxy/server.py'); \
 proxy_server = importlib.util.module_from_spec(pspec); pspec.loader.exec_module(proxy_server); \
 assert callable(proxy_server.build_app_from_env); \
+sys.path.insert(0, '/opt/xmuse/arbiter'); \
+aspec = importlib.util.spec_from_file_location('xmuse_arbiter_server', '/opt/xmuse/arbiter/server.py'); \
+arbiter_server = importlib.util.module_from_spec(aspec); aspec.loader.exec_module(arbiter_server); \
+assert callable(arbiter_server.build_server_from_env); \
+bpkg = pathlib.Path('/opt/hermes/plugins/xmuse-browser'); \
+bspec = importlib.util.spec_from_file_location('xmuse_browser', bpkg / '__init__.py', submodule_search_locations=[str(bpkg)]); \
+bmod = importlib.util.module_from_spec(bspec); sys.modules['xmuse_browser'] = bmod; bspec.loader.exec_module(bmod); \
+assert callable(bmod.register) and 'get_cookies' in bmod.FORBIDDEN_TOOL_NAMES; \
 wspec = importlib.util.spec_from_file_location('xmuse_web_server', '/opt/xmuse/web/server.py'); \
 web_server = importlib.util.module_from_spec(wspec); wspec.loader.exec_module(web_server); \
 assert callable(web_server.create_server)"
@@ -91,7 +104,7 @@ assert callable(web_server.create_server)"
 WORKDIR /opt/hermes
 USER xmuse
 VOLUME ["/opt/data"]
-EXPOSE 8080 8642 8650
+EXPOSE 8080 8642 8650 8660
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/xmuse/entrypoint.sh"]
 CMD ["hermes", "gateway", "run"]

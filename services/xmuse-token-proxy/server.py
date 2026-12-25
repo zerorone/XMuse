@@ -230,7 +230,7 @@ class TokenProxyApp:
     def resolve_login_handle(self, *, handle_suffix: str, field: str, is_cron: bool, cell_id: str | None = None) -> dict[str, Any]:
         crypto_mod = self.mods["crypto"]
         approvals_mod = self.mods["approvals"]
-        if field not in ("password", "otp"):
+        if field not in ("username", "password", "otp"):
             raise approvals_mod.VaultApprovalDeniedError("unsupported_field", f"Field {field!r} cannot be resolved.")
         resolved = self.store.resolve_origin_bound_handle(handle_suffix)
         if resolved is None:
@@ -251,6 +251,11 @@ class TokenProxyApp:
             action=action,
         )
         secrets_map = self.store.decrypt_secret_fields(card.card_id)
+        if field == "username":
+            val = secrets_map.get("username")
+            if not val:
+                return {"value": None, "field": "username"}
+            return {"value": val, "field": "username"}
         if field == "password":
             val = secrets_map.get("password")
             if not val:

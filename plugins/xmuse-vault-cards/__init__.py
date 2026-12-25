@@ -174,11 +174,16 @@ class _ProxyVaultClient:
         )
         return None if data is None else data.get("item")
 
-    def resolve_login_handle(self, handle_suffix: str, *, field: str, is_cron: bool) -> dict[str, Any]:
+    def resolve_login_handle(
+        self, handle_suffix: str, *, field: str, is_cron: bool, cell_id: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"handle_suffix": handle_suffix, "field": field, "is_cron": is_cron}
+        if cell_id is not None:
+            body["cell_id"] = cell_id
         return self._request(
             "POST",
             "/internal/vault/resolve",
-            body={"handle_suffix": handle_suffix, "field": field, "is_cron": is_cron},
+            body=body,
             timeout_s=160.0,
         ) or {}
 
@@ -313,7 +318,7 @@ class XMuseVaultLoginBackend(_HermesLoginBackend):
             allowed_origins=(str(item["origin"]),),
         )
 
-    def _resolve_field(self, handle: str, *, field: str) -> str | None:
+    def _resolve_field(self, handle: str, *, field: str, cell_id: str | None = None) -> str | None:
         suffix = self._strip_prefix(handle)
         is_cron = bool(self._is_cron_fn())
 
@@ -328,6 +333,7 @@ class XMuseVaultLoginBackend(_HermesLoginBackend):
                 target_url=origin_pat,
                 action=action,
                 is_cron=is_cron,
+                cell_id=cell_id,
             )
             self._broker.consume_lease(
                 lease.lease_id,
@@ -336,6 +342,12 @@ class XMuseVaultLoginBackend(_HermesLoginBackend):
                 action=action,
             )
             secrets_map = self._broker.store.decrypt_secret_fields(card.card_id)
+            if field == "username":
+                value = secrets_map.get("username")
+                if not value:
+                    return None
+                register_vault_secret(value)
+                return value
             if field == "password":
                 value = secrets_map.get("password")
                 if not value:
@@ -353,24 +365,27 @@ class XMuseVaultLoginBackend(_HermesLoginBackend):
             raise VaultApprovalDeniedError("unsupported_field", f"Unsupported field {field!r}")
 
         assert self._proxy is not None
-        payload = self._proxy.resolve_login_handle(suffix, field=field, is_cron=is_cron)
+        payload = self._proxy.resolve_login_handle(suffix, field=field, is_cron=is_cron, cell_id=cell_id)
         value = payload.get("value")
         if value is not None:
             register_vault_secret(str(value))
             return str(value)
         return None
 
-    def resolve_password(self, handle: str) -> str:
-        value = self._resolve_field(handle, field="password")
+    def resolve_username(self, handle: str, *, cell_id: str | None = None) -> Optional[str]:
+        return self._resolve_field(handle, field="username", cell_id=cell_id)
+
+    def resolve_password(self, handle: str, *, cell_id: str | None = None) -> str:
+        value = self._resolve_field(handle, field="password", cell_id=cell_id)
         if not value:
             raise VaultApprovalDeniedError("missing_secret", "Unable to resolve password.")
         return value
 
-    def resolve_otp(self, handle: str) -> Optional[str]:
-        return self._resolve_field(handle, field="otp")
+    def resolve_otp(self, handle: str, *, cell_id: str | None = None) -> Optional[str]:
+        return self._resolve_field(handle, field="otp", cell_id=cell_id)
 
-    def resolve_secret(self, handle: str) -> dict[str, str]:
-        return {"password": self.resolve_password(handle)}
+    def resolve_secret(self, handle: str, *, cell_id: str | None = None) -> dict[str, str]:
+        return {"password": self.resolve_password(handle, cell_id=cell_id)}
 
 
 def transform_tool_result_hook(

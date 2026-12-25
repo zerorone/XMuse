@@ -75,6 +75,16 @@
           </div>
 
           <div class="header-actions">
+            <button type="button" class="pill-btn pill-glass" id="toggle-browser-btn" aria-label="打开或返回 5-Cell 浏览器实时画面">
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <rect x="2.4" y="3.2" width="13.2" height="11.6" rx="2.4" stroke="currentColor" stroke-width="1.45" />
+                <path d="M2.4 6.6h13.2" stroke="currentColor" stroke-width="1.35" />
+                <circle cx="5.2" cy="4.9" r="0.7" fill="currentColor" />
+                <circle cx="7.4" cy="4.9" r="0.7" fill="currentColor" />
+              </svg>
+              <span>实时浏览器</span>
+              <span class="inline-count tabular" id="browser-active-badge">0/5</span>
+            </button>
             <button type="button" class="pill-btn pill-glass" id="toggle-vault-btn" aria-label="打开或返回凭据保险箱">
               <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
                 <rect x="3.2" y="7.8" width="11.6" height="7.6" rx="2.4" stroke="currentColor" stroke-width="1.45" />
@@ -217,6 +227,68 @@
 
           <div class="vault-pane hidden" id="vault-pane-audit">
             <div class="vault-list" id="vault-audit-list"></div>
+          </div>
+        </section>
+
+        <section class="browser-stage hidden" id="browser-view" aria-label="Steel Chrome 5-Cell 实时观看与人工接管">
+          <div class="browser-topbar">
+            <div>
+              <h3 class="vault-heading">Steel Chrome 5-Cell 实时工作台</h3>
+              <p class="vault-sub">最多同时 5 个独立容器窗口 · 默认围观只读 · 一键接管递增 epoch 硬停 Agent</p>
+            </div>
+            <div class="vault-topbar-actions">
+              <span class="count-chip tabular" id="browser-capacity-chip">活跃窗口 0/5</span>
+              <button type="button" class="pill-btn pill-subtle" id="browser-refresh-btn">刷新</button>
+              <button type="button" class="pill-btn pill-glass" id="browser-close-view-btn">返回对话</button>
+            </div>
+          </div>
+
+          <div class="browser-launch-bar">
+            <label class="sr-only" for="browser-open-url">可选初始网址</label>
+            <input
+              type="url"
+              id="browser-open-url"
+              class="vault-input browser-url-input"
+              placeholder="可选：输入初始 URL（留空打开 about:blank）"
+            />
+            <button type="button" class="pill-btn pill-primary" id="browser-open-cell-btn">新建窗口</button>
+          </div>
+
+          <p class="inline-error hidden" id="browser-error" role="alert"></p>
+
+          <div class="cell-switcher-strip" id="browser-cell-strip" role="tablist" aria-label="5 窗并发切换栏"></div>
+
+          <div class="browser-player-card">
+            <div class="browser-player-toolbar">
+              <div class="lease-status-group">
+                <span class="lease-lamp lamp-idle" id="browser-lease-lamp" aria-hidden="true"></span>
+                <span class="lease-status-text tabular" id="browser-lease-text">空闲槽位</span>
+                <span class="browser-active-url mono" id="browser-active-url">未选择活跃窗口</span>
+              </div>
+              <div class="browser-control-actions">
+                <button type="button" class="pill-btn pill-primary hidden" id="browser-takeover-btn">一键接管</button>
+                <button type="button" class="pill-btn pill-mint hidden" id="browser-handback-btn">交还 Agent</button>
+                <button type="button" class="pill-btn pill-subtle hidden" id="browser-close-cell-btn">关闭窗口</button>
+              </div>
+            </div>
+
+            <div class="browser-empty-stage" id="browser-empty-stage">
+              <p class="mini-empty-title">当前没有活跃的 Chrome Cell</p>
+              <p class="mini-empty-desc">点击上方「新建窗口」或任意空闲槽位卡片，即可启动独立隔离的 Chrome 实例。</p>
+            </div>
+
+            <div class="browser-frame-wrap hidden" id="browser-frame-wrap">
+              <iframe
+                id="browser-live-frame"
+                class="browser-live-frame"
+                title="Steel Chrome 实时画面"
+                src="about:blank"
+                sandbox="allow-scripts allow-same-origin allow-forms"
+              ></iframe>
+              <div class="watch-only-shield" id="browser-watch-shield">
+                <span class="watch-only-pill">围观只读模式（interactive=false）· 点击「一键接管」开始交互</span>
+              </div>
+            </div>
           </div>
         </section>
 

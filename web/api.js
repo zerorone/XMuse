@@ -232,5 +232,43 @@ export function createConsoleClient(baseUrl = "") {
       const data = await requestJson(`/api/vault/audit?limit=${encodeURIComponent(String(limit))}`);
       return Array.isArray(data.audits) ? data.audits : [];
     },
+    async listBrowserCells() {
+      return requestJson("/api/browser/cells");
+    },
+    async openBrowserCell(payload = {}) {
+      return requestJson("/api/browser/cells", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+    async closeBrowserCell(cellId) {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}`, {
+        method: "DELETE",
+      });
+    },
+    async takeoverBrowserCell(cellId, viewerId = "web-owner") {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}/takeover`, {
+        method: "POST",
+        body: JSON.stringify({ viewer_id: viewerId }),
+      });
+    },
+    async handbackBrowserCell(cellId) {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}/handback`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
+    async heartbeatBrowserCell(cellId) {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}/heartbeat`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
+    async disconnectBrowserCell(cellId) {
+      return requestJson(`/api/browser/cells/${encodeURIComponent(cellId)}/viewer-disconnect`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
   };
 }

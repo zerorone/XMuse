@@ -9,6 +9,8 @@ import json
 import mimetypes
 import os
 import posixpath
+import select
+import socket
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,6 +65,7 @@ _ALLOWED_VAULT_PREFIXES = (
     "/api/vault/grants",
     "/api/vault/audit",
 )
+_ALLOWED_BROWSER_PREFIXES = ("/api/browser/cells",)
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
@@ -82,6 +85,10 @@ def _is_allowed_vault_path(path: str) -> bool:
     return _is_allowed_prefix(path, _ALLOWED_VAULT_PREFIXES)
 
 
+def _is_allowed_browser_path(path: str) -> bool:
+    return _is_allowed_prefix(path, _ALLOWED_BROWSER_PREFIXES)
+
+
 def _vault_upstream_path(raw_path: str) -> str:
     parsed = urllib.parse.urlsplit(raw_path)
     normalized = posixpath.normpath(parsed.path)
@@ -90,6 +97,22 @@ def _vault_upstream_path(raw_path: str) -> str:
     if parsed.query:
         target = f"{target}?{parsed.query}"
     return target
+
+
+def _browser_upstream_path(raw_path: str) -> str:
+    parsed = urllib.parse.urlsplit(raw_path)
+    normalized = posixpath.normpath(parsed.path)
+    suffix = normalized[len("/api/browser") :]
+    target = suffix or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    return target
+
+
+def _resolve_arbiter_token(explicit_token: str | None) -> str:
+    return _resolve_secret_env_or_file(
+        explicit_token, "XMUSE_ARBITER_TOKEN", "XMUSE_ARBITER_TOKEN_FILE"
+    )
 
 
 def _resolve_secret_env_or_file(explicit: str | None, env_var: str, file_env_var: str) -> str:
@@ -113,6 +136,66 @@ def _resolve_vault_admin_token(explicit_token: str | None) -> str:
     )
 
 
+def _tunnel_ws_upstream(
+    handler: BaseHTTPRequestHandler,
+    *,
+    base_url: str,
+    bearer_token: str,
+    target_path: str,
+    error_code: str = "arbiter_upstream_unreachable",
+) -> None:
+    parsed = urllib.parse.urlsplit(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        upstream_sock = socket.create_connection((host, port), timeout=10)
+    except OSError as exc:
+        err = json.dumps({"error": error_code, "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
+        handler.send_response(502)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(err)))
+        handler.end_headers()
+        handler.wfile.write(err)
+        return
+
+    try:
+        req_lines = [f"GET {target_path} HTTP/1.1", f"Host: {host}:{port}"]
+        if bearer_token:
+            req_lines.append(f"Authorization: Bearer {bearer_token}")
+        for k, v in handler.headers.items():
+            kl = k.lower()
+            if kl in ("host", "authorization"):
+                continue
+            req_lines.append(f"{k}: {v}")
+        req_lines.append("\r\n")
+        upstream_sock.sendall("\r\n".join(req_lines).encode("iso-8859-1", errors="ignore"))
+
+        client_sock = handler.connection
+        upstream_sock.settimeout(None)
+        client_sock.settimeout(None)
+        sockets = [client_sock, upstream_sock]
+        while True:
+            readable, _, errored = select.select(sockets, [], sockets, 30.0)
+            if errored:
+                break
+            if not readable:
+                continue
+            for sock in readable:
+                data = sock.recv(65536)
+                if not data:
+                    return
+                target = upstream_sock if sock is client_sock else client_sock
+                target.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            upstream_sock.close()
+        except OSError:
+            pass
+        handler.close_connection = True
+
+
 def _proxy_json_upstream(
     handler: BaseHTTPRequestHandler,
     *,
@@ -123,6 +206,15 @@ def _proxy_json_upstream(
     body: bytes | None = None,
     error_code: str = "vault_upstream_unreachable",
 ) -> None:
+    if method == "GET" and (handler.headers.get("Upgrade") or "").strip().lower() == "websocket":
+        _tunnel_ws_upstream(
+            handler,
+            base_url=base_url,
+            bearer_token=bearer_token,
+            target_path=target_path,
+            error_code=error_code,
+        )
+        return
     parsed = urllib.parse.urlsplit(base_url)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -130,7 +222,13 @@ def _proxy_json_upstream(
         http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
     conn = conn_cls(host, port, timeout=15)
-    headers: dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {"Accept": handler.headers.get("Accept", "application/json")}
+    req_host = (handler.headers.get("Host") or "").strip()
+    if req_host:
+        headers["X-Forwarded-Host"] = req_host
+    fwd_proto = (handler.headers.get("X-Forwarded-Proto") or "").strip()
+    if fwd_proto:
+        headers["X-Forwarded-Proto"] = fwd_proto
     if body is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
         headers["Content-Length"] = str(len(body))
@@ -144,6 +242,9 @@ def _proxy_json_upstream(
         handler.send_response(upstream.status)
         handler.send_header("Content-Type", ctype)
         handler.send_header("Cache-Control", "no-store")
+        interactive_hdr = upstream.getheader("X-XMuse-Interactive")
+        if interactive_hdr is not None:
+            handler.send_header("X-XMuse-Interactive", interactive_hdr)
         handler.send_header("Content-Length", str(len(payload)))
         handler.end_headers()
         handler.wfile.write(payload)
@@ -281,6 +382,8 @@ def create_server(
     hermes_config_path: Path | None = None,
     token_proxy_url: str | None = None,
     vault_admin_token: str | None = None,
+    arbiter_url: str | None = None,
+    arbiter_token: str | None = None,
     web_root: Path = WEB_ROOT,
 ) -> ThreadingHTTPServer:
     resolved_hermes = (
@@ -293,6 +396,11 @@ def create_server(
         token_proxy_url
         if token_proxy_url is not None
         else os.environ.get("XMUSE_TOKEN_PROXY_URL", "http://xmuse-token-proxy:8650")
+    ).rstrip("/")
+    resolved_arbiter = (
+        arbiter_url
+        if arbiter_url is not None
+        else os.environ.get("XMUSE_ARBITER_URL", "http://xmuse-arbiter:8660")
     ).rstrip("/")
     resolved_status_dir = (
         gbrain_status_dir
@@ -318,6 +426,9 @@ def create_server(
 
     def _get_vault_admin_token() -> str:
         return _resolve_vault_admin_token(vault_admin_token)
+
+    def _get_arbiter_token() -> str:
+        return _resolve_arbiter_token(arbiter_token)
 
     class ConsoleHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -459,6 +570,28 @@ def create_server(
                 )
                 return
 
+            if path == "/api/browser/health":
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_arbiter,
+                    bearer_token="",
+                    method="GET",
+                    target_path="/health",
+                    error_code="arbiter_upstream_unreachable",
+                )
+                return
+
+            if _is_allowed_browser_path(path):
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_arbiter,
+                    bearer_token=_get_arbiter_token(),
+                    method="GET",
+                    target_path=_browser_upstream_path(self.path),
+                    error_code="arbiter_upstream_unreachable",
+                )
+                return
+
             if _is_allowed_hermes_path(path):
                 _proxy_hermes_request(
                     self,
@@ -473,6 +606,20 @@ def create_server(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlsplit(self.path)
+            if _is_allowed_browser_path(parsed.path):
+                body = self._read_body()
+                if body is None:
+                    return
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_arbiter,
+                    bearer_token=_get_arbiter_token(),
+                    method="POST",
+                    target_path=_browser_upstream_path(self.path),
+                    body=body,
+                    error_code="arbiter_upstream_unreachable",
+                )
+                return
             if _is_allowed_vault_path(parsed.path):
                 body = self._read_body()
                 if body is None:
@@ -503,6 +650,20 @@ def create_server(
 
         def _proxy_session_mutation(self, method: str, *, with_body: bool) -> None:
             parsed = urllib.parse.urlsplit(self.path)
+            if _is_allowed_browser_path(parsed.path):
+                body = self._read_body() if with_body else None
+                if with_body and body is None:
+                    return
+                _proxy_json_upstream(
+                    self,
+                    base_url=resolved_arbiter,
+                    bearer_token=_get_arbiter_token(),
+                    method=method,
+                    target_path=_browser_upstream_path(self.path),
+                    body=body,
+                    error_code="arbiter_upstream_unreachable",
+                )
+                return
             if _is_allowed_vault_path(parsed.path):
                 body = self._read_body() if with_body else None
                 if with_body and body is None:
