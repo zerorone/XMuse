@@ -22,12 +22,16 @@ RUN mkdir -p /opt/gbrain /data/gbrain && \
 
 WORKDIR /opt/gbrain
 
-RUN bun install --frozen-lockfile --production && \
+RUN mkdir -p /opt/xmuse && \
+    bun install --frozen-lockfile --production && \
     bun run src/cli.ts --help >/dev/null && \
-    chown -R bun:bun /opt/gbrain /data/gbrain
+    chown -R bun:bun /opt/gbrain /data/gbrain /opt/xmuse
+
+COPY --chown=bun:bun --chmod=0755 bootstrap.mjs /opt/xmuse/bootstrap.mjs
+COPY --chown=bun:bun --chmod=0755 maintenance.mjs /opt/xmuse/maintenance.mjs
 
 USER bun
 VOLUME ["/data/gbrain"]
 EXPOSE 3131
 
-CMD ["bun", "run", "src/cli.ts", "serve", "--http", "--bind", "0.0.0.0", "--port", "3131"]
+CMD ["bun", "/opt/xmuse/bootstrap.mjs"]

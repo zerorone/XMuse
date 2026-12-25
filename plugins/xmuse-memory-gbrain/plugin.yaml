@@ -1,0 +1,5 @@
+name: xmuse-memory-gbrain
+version: 0.1.0
+kind: memory-provider
+description: Single-writer Hermes MemoryProvider backed by GBrain HTTP MCP (PostgreSQL 16 + pgvector).
+license: MIT

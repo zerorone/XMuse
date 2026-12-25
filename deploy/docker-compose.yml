@@ -43,9 +43,37 @@ services:
       retries: 5
       start_period: 20s
 
+  xmuse-gbrain-maintenance:
+    image: ${XMUSE_GBRAIN_IMAGE:-ghcr.io/zerorone/xmuse-gbrain:dev}
+    restart: unless-stopped
+    depends_on:
+      xmuse-postgres:
+        condition: service_healthy
+      xmuse-gbrain:
+        condition: service_healthy
+    command: ["bun", "/opt/xmuse/maintenance.mjs"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      GBRAIN_HOME: /data/gbrain
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      XMUSE_SWEEP_INTERVAL_SECONDS: ${XMUSE_SWEEP_INTERVAL_SECONDS:-21600}
+      XMUSE_DOCTOR_INTERVAL_SECONDS: ${XMUSE_DOCTOR_INTERVAL_SECONDS:-86400}
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain:/data/gbrain"
+    networks:
+      - xmuse-internal
+      - xmuse-egress
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /data/gbrain/maintenance-doctor-latest.json && test -s /data/gbrain/maintenance-sweep-latest.json"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
   xmuse-core:
     build:
-      context: ../docker/hermes-core
+      context: ..
+      dockerfile: docker/hermes-core/Dockerfile
     image: ${XMUSE_CORE_IMAGE:-ghcr.io/zerorone/xmuse-core:dev}
     restart: unless-stopped
     depends_on:
@@ -56,15 +84,19 @@ services:
     environment:
       HERMES_HOME: /opt/data
       XMUSE_GBRAIN_URL: http://xmuse-gbrain:3131
+      XMUSE_GBRAIN_TOKEN: ${XMUSE_GBRAIN_TOKEN:-}
+      XMUSE_GBRAIN_TOKEN_FILE: /opt/xmuse/gbrain-tokens/writer.token
       XMUSE_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: ${API_SERVER_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       QQ_APP_ID: ${QQ_APP_ID:-}
       QQ_CLIENT_SECRET: ${QQ_CLIENT_SECRET:-}
     volumes:
       - "${XMUSE_DATA_DIR:-~/.xmuse}/hermes:/opt/data"
-    ports:
-      - "127.0.0.1:${XMUSE_WEB_PORT:-8080}:8080"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain/tokens:/opt/xmuse/gbrain-tokens:ro"
     networks:
       - xmuse-internal
       - xmuse-egress
@@ -80,6 +112,38 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+
+  xmuse-web:
+    image: ${XMUSE_CORE_IMAGE:-ghcr.io/zerorone/xmuse-core:dev}
+    restart: unless-stopped
+    depends_on:
+      xmuse-gbrain:
+        condition: service_healthy
+      xmuse-core:
+        condition: service_healthy
+    entrypoint: ["/usr/bin/tini", "--"]
+    command: ["/opt/hermes/.venv/bin/python", "/opt/xmuse/web/server.py"]
+    environment:
+      XMUSE_WEB_HOST: 0.0.0.0
+      XMUSE_WEB_PORT_INTERNAL: "8080"
+      XMUSE_HERMES_API_URL: http://xmuse-core:8642
+      API_SERVER_KEY: ${API_SERVER_KEY:-}
+      XMUSE_GBRAIN_URL: http://xmuse-gbrain:3131
+      XMUSE_GBRAIN_TOKEN: ${XMUSE_GBRAIN_READONLY_TOKEN:-}
+      XMUSE_GBRAIN_TOKEN_FILE: /data/gbrain/tokens/reader.token
+      GBRAIN_DATA_DIR: /data/gbrain
+    volumes:
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain:/data/gbrain:ro"
+    ports:
+      - "127.0.0.1:${XMUSE_WEB_PORT:-8080}:8080"
+    networks:
+      - xmuse-internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 networks:
   xmuse-internal:

@@ -38,12 +38,29 @@ RUN mkdir -p /opt/hermes /opt/data && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
+    mkdir -p /opt/xmuse /opt/hermes/plugins/memory/xmuse-memory-gbrain && \
     chown -R xmuse:xmuse /opt/data
+
+COPY --chown=xmuse:xmuse plugins/xmuse-memory-gbrain /opt/hermes/plugins/memory/xmuse-memory-gbrain
+COPY --chown=xmuse:xmuse config/hermes/config.yaml.tmpl /opt/xmuse/config.yaml.tmpl
+COPY --chown=xmuse:xmuse web /opt/xmuse/web
+COPY --chmod=0755 docker/hermes-core/entrypoint.sh /opt/xmuse/entrypoint.sh
+
+RUN /opt/hermes/.venv/bin/python -c "\
+import importlib.util, pathlib, sys, yaml; \
+pkg = pathlib.Path('/opt/hermes/plugins/memory/xmuse-memory-gbrain'); \
+spec = importlib.util.spec_from_file_location('xmuse_memory_gbrain', pkg / '__init__.py', submodule_search_locations=[str(pkg)]); \
+mod = importlib.util.module_from_spec(spec); sys.modules['xmuse_memory_gbrain'] = mod; spec.loader.exec_module(mod); \
+cfg = yaml.safe_load(pathlib.Path('/opt/xmuse/config.yaml.tmpl').read_text(encoding='utf-8')); \
+mod.assert_builtin_memory_disabled(cfg); \
+sys.path.insert(0, '/opt/xmuse/web'); \
+import server; \
+assert callable(server.create_server)"
 
 WORKDIR /opt/hermes
 USER xmuse
 VOLUME ["/opt/data"]
-EXPOSE 8080
+EXPOSE 8080 8642
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/xmuse/entrypoint.sh"]
 CMD ["hermes", "gateway", "run"]

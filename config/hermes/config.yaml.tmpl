@@ -1,0 +1,21 @@
+# XMuse Hermes Agent configuration template (I1 single-writer memory enforcement).
+# Rendered into ${HERMES_HOME}/config.yaml at container boot if absent.
+# NEVER put plaintext secrets or proxy subscription URIs in this template.
+
+memory:
+  # I1: Disable Hermes built-in mutable memory (MEMORY.md / USER.md) completely.
+  memory_enabled: false
+  user_profile_enabled: false
+  nudge_interval: 0
+  # Sole external MemoryProvider plugin backed by GBrain (PostgreSQL 16 + pgvector).
+  provider: xmuse-memory-gbrain
+  gbrain:
+    url: http://xmuse-gbrain:3131
+    prefetch_timeout_s: 8.0
+    search_limit: 8
+
+platforms:
+  api_server:
+    enabled: true
+    host: 0.0.0.0
+    port: 8642

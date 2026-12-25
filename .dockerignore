@@ -1,0 +1,15 @@
+.git
+.github
+.scratch
+.venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+node_modules
+deploy/.env
+deploy/.env.*
+!deploy/.env.example
+tests
+docs
+README.md
