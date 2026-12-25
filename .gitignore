@@ -1,0 +1,37 @@
+# Runtime & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.crt
+vault-master.key
+subscriptions/
+concord-subscription*.yaml
+concord-subscription*.yml
+
+# Local agent working tickets & scratch
+.scratch/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Node / Web
+node_modules/
+web/dist/
+web/.vite/
+*.log
