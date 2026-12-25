@@ -22,8 +22,6 @@ services:
   xmuse-gbrain:
     build:
       context: ../docker/gbrain
-      args:
-        GBRAIN_REF: aa9f1384a6ea3c8cff36b2b1fa886df7a7e70416
     image: ${XMUSE_GBRAIN_IMAGE:-ghcr.io/zerorone/xmuse-gbrain:dev}
     restart: unless-stopped
     depends_on:
@@ -48,8 +46,6 @@ services:
   xmuse-core:
     build:
       context: ../docker/hermes-core
-      args:
-        HERMES_REF: 789b19489a7006db4804c1f92ba24b3995e10291
     image: ${XMUSE_CORE_IMAGE:-ghcr.io/zerorone/xmuse-core:dev}
     restart: unless-stopped
     depends_on:
@@ -61,8 +57,6 @@ services:
       HERMES_HOME: /opt/data
       XMUSE_GBRAIN_URL: http://xmuse-gbrain:3131
       XMUSE_DATABASE_URL: postgresql://${POSTGRES_USER:-xmuse}:${POSTGRES_PASSWORD:-change-me-in-local-env}@xmuse-postgres:5432/${POSTGRES_DB:-xmuse}
-      XMUSE_MAX_CONCURRENT_WINDOWS: ${XMUSE_MAX_CONCURRENT_WINDOWS:-5}
-      XMUSE_MAX_EGRESS_SLOTS: ${XMUSE_MAX_EGRESS_SLOTS:-10}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       QQ_APP_ID: ${QQ_APP_ID:-}
@@ -75,11 +69,17 @@ services:
       - xmuse-internal
       - xmuse-egress
     healthcheck:
-      test: ["CMD", "python3", "-c", "import hermes_cli.main"]
+      test:
+        [
+          "CMD",
+          "/opt/hermes/.venv/bin/python",
+          "-c",
+          "import sys; from gateway.status import read_runtime_status, runtime_status_pid_is_live, runtime_status_is_stale; r = read_runtime_status(); ok = bool(r and r.get('gateway_state') in ('running', 'degraded') and runtime_status_pid_is_live(r) and not runtime_status_is_stale(r)); sys.exit(0 if ok else 1)",
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 20s
 
 networks:
   xmuse-internal:

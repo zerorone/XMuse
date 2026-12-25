@@ -1,0 +1,16 @@
+title = "XMuse secret and proxy subscription URI leak guard"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "xmuse-proxy-subscription-uri"
+description = "Proxy subscription URI must never be committed to the repository"
+regex = '''(?i)\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|wireguard)://[A-Za-z0-9@._%+:=-]{3,}'''
+tags = ["secret", "proxy-subscription"]
+
+[[rules.allowlists]]
+description = "Synthetic negative-test fixtures in initial Ticket 01 commit before dynamic URI assembly"
+condition = "AND"
+commits = ["af262a230822004afdd1e91d3738b2d329ea6959"]
+paths = ['''^tests/test_verify_upstream_lock\.py$''']

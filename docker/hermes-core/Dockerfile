@@ -8,9 +8,11 @@ LABEL org.opencontainers.image.title="XMuse Core (Hermes Agent)" \
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HERMES_HOME=/opt/data \
-    HERMES_WRITE_SAFE_ROOT=/opt/data
+    HERMES_WRITE_SAFE_ROOT=/opt/data \
+    HERMES_RUNTIME_DIR=/opt/hermes/tools \
+    HERMES_PYTHON=/opt/hermes/.venv/bin/python \
+    PATH="/opt/hermes/.venv/bin:${PATH}"
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -23,8 +25,16 @@ RUN apt-get update && \
 RUN mkdir -p /opt/hermes /opt/data && \
     curl -fsSL "https://github.com/NousResearch/hermes-agent/archive/${HERMES_REF}.tar.gz" \
       | tar -xz --strip-components=1 -C /opt/hermes && \
-    pip install --no-cache-dir -e /opt/hermes && \
-    python3 -c "import hermes_cli.main, agent" && \
+    cd /opt/hermes && \
+    python3 -m pm.build_env \
+      --source /opt/hermes \
+      --python /usr/local/bin/python3 \
+      --cache /opt/hermes/uv-cache \
+      --out /opt/hermes/.venv \
+      --sealed && \
+    rm -rf /opt/hermes/uv-cache /opt/hermes/.venv/.lock && \
+    chmod 0644 /opt/hermes/tools/facts.json && \
+    /opt/hermes/.venv/bin/python -c "import hermes_cli.main, agent, gateway.status" && \
     command -v hermes >/dev/null
 
 RUN useradd -u 10000 -m -d /opt/data -s /bin/sh xmuse && \
