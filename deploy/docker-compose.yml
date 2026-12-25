@@ -2,7 +2,7 @@ name: xmuse
 
 services:
   xmuse-postgres:
-    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     restart: unless-stopped
     shm_size: 1g
     environment:
@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-local-env}
       POSTGRES_DB: ${POSTGRES_DB:-xmuse}
     volumes:
-      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql/data"
+      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql"
     networks:
       - xmuse-internal
     healthcheck:

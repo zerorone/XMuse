@@ -15,7 +15,9 @@ from typing import Any
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_IMAGE_RE = re.compile(r"^[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$")
-PG16_DIGEST_RE = re.compile(r"^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
+PG18_DIGEST_RE = re.compile(
+    r"^pgvector/pgvector:(?:\d+\.\d+\.\d+-)?pg18(?:-trixie|-bookworm)?@sha256:[0-9a-f]{64}$"
+)
 EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PROXY_URI_RE = re.compile(
@@ -53,7 +55,7 @@ SOURCE_EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".go", ".rs", ".c", ".cc", "
 GPL_MARKERS = ("gnu general public license", "spdx-license-identifier: gpl-")
 BROWSER_SERVICE_TOKENS = ("chrome", "browser", "steel")
 REQUIRED_PERSISTENT_TARGETS: dict[str, str] = {
-    "xmuse-postgres": "/var/lib/postgresql/data",
+    "xmuse-postgres": "/var/lib/postgresql",
     "xmuse-gbrain": "/data/gbrain",
     "xmuse-core": "/opt/data",
 }
@@ -170,9 +172,9 @@ def verify_lockfile(repo_root: Path) -> tuple[dict[str, Any] | None, list[str]]:
     if not isinstance(pg, dict):
         errors.append("lockfile: upstreams.postgres_pgvector must be an object")
     else:
-        if not _is_non_empty_str(pg.get("image")) or not PG16_DIGEST_RE.match(pg["image"]):
+        if not _is_non_empty_str(pg.get("image")) or not PG18_DIGEST_RE.match(pg["image"]):
             errors.append(
-                "lockfile: upstreams.postgres_pgvector.image must pin pgvector/pgvector:pg16@sha256:<64-hex>"
+                "lockfile: upstreams.postgres_pgvector.image must pin pgvector/pgvector:<ver>-pg18@sha256:<64-hex>"
             )
         if not _is_non_empty_str(pg.get("integration")):
             errors.append("lockfile: upstreams.postgres_pgvector.integration is required")

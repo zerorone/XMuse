@@ -63,7 +63,7 @@ def _make_valid_lock() -> dict:
                 "integration": "isolated-gpl3-sidecar-image",
             },
             "postgres_pgvector": {
-                "image": f"pgvector/pgvector:pg16@sha256:{VALID_SHA256_D}",
+                "image": f"pgvector/pgvector:1.0.0-pg18@sha256:{VALID_SHA256_D}",
                 "integration": "compose-database",
             },
         },
@@ -73,9 +73,9 @@ def _make_valid_lock() -> dict:
 def _make_valid_compose() -> str:
     return f"""services:
   xmuse-postgres:
-    image: pgvector/pgvector:pg16@sha256:{VALID_SHA256_D}
+    image: pgvector/pgvector:1.0.0-pg18@sha256:{VALID_SHA256_D}
     volumes:
-      - "${{XMUSE_DATA_DIR:-~/.xmuse}}/postgres:/var/lib/postgresql/data"
+      - "${{XMUSE_DATA_DIR:-~/.xmuse}}/postgres:/var/lib/postgresql"
     networks:
       - xmuse-internal
     healthcheck:
@@ -172,20 +172,20 @@ def test_concord_latest_tag_allowed_but_missing_assets_or_sha_fails(tmp_path: Pa
     assert any("linux_arm64" in e for e in errors)
 
 
-def test_missing_steel_repo_null_integration_and_pg15_downgrade_fail(
+def test_missing_steel_repo_null_integration_and_pg16_downgrade_fail(
     tmp_path: Path,
 ) -> None:
     repo = _make_valid_repo(tmp_path)
     lock = _make_valid_lock()
     del lock["upstreams"]["steel_browser"]["repo"]
     lock["upstreams"]["patchright"]["integration"] = None
-    lock["upstreams"]["postgres_pgvector"]["image"] = f"pgvector/pgvector:pg15@sha256:{VALID_SHA256_D}"
+    lock["upstreams"]["postgres_pgvector"]["image"] = f"pgvector/pgvector:pg16@sha256:{VALID_SHA256_D}"
     (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
 
     errors = verifier.verify_repo(repo)
     assert any("steel_browser.repo" in e for e in errors)
     assert any("patchright.integration" in e for e in errors)
-    assert any("pgvector:pg16" in e for e in errors)
+    assert any("pg18" in e for e in errors)
 
 
 def test_unpinned_hermes_ref_and_patchright_range_fail(tmp_path: Path) -> None:
@@ -309,8 +309,8 @@ def test_compose_env_override_traversal_long_bind_duplicate_arg_and_drift_fail(
     bad_compose = (
         _make_valid_compose()
         .replace(
-            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql/data"',
-            '      - type: bind\n        source: ./data/postgres\n        target: /var/lib/postgresql/data',
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql"',
+            '      - type: bind\n        source: ./data/postgres\n        target: /var/lib/postgresql',
         )
         .replace(
             '      - "${XMUSE_DATA_DIR:-~/.xmuse}/gbrain:/data/gbrain"',
@@ -339,8 +339,8 @@ def test_compose_wrong_mount_target_disabled_or_shallow_healthcheck_fails(tmp_pa
     bad_compose = (
         _make_valid_compose()
         .replace(
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql"',
             '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql/data"',
-            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/opt/config"',
         )
         .replace(
             '    healthcheck:\n      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3131/health"]',
@@ -354,7 +354,7 @@ def test_compose_wrong_mount_target_disabled_or_shallow_healthcheck_fails(tmp_pa
     (repo / "deploy" / "docker-compose.yml").write_text(bad_compose, encoding="utf-8")
 
     errors = verifier.verify_repo(repo)
-    assert any("xmuse-postgres" in e and "/var/lib/postgresql/data" in e for e in errors)
+    assert any("xmuse-postgres" in e and "/var/lib/postgresql" in e for e in errors)
     assert any("xmuse-gbrain" in e and "active healthcheck" in e for e in errors)
     assert any("xmuse-core" in e and "runtime gateway status" in e for e in errors)
 

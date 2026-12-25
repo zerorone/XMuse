@@ -1,4 +1,4 @@
--- XMuse Zero-Knowledge Credential Card Vault schema (PostgreSQL 16).
+-- XMuse Zero-Knowledge Credential Card Vault schema (PostgreSQL 18).
 -- Plaintext secrets are NEVER stored in PostgreSQL; all secret columns hold
 -- AES-256-GCM ciphertexts with AAD bound to `card_id|field_name|v{key_version}`.
 

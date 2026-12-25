@@ -2,13 +2,13 @@
 
 ## 项目定位与变更铁律
 
-- **定位**：单主仓组合式开源 AI 代理发行版（`zerorone/XMuse`, MIT）。基于 Hermes Agent 微内核底座 + GBrain (`PostgreSQL 16 + pgvector`) + Steel Browser (`linux/arm64` 5-Cell 容器池) + Muse 式三态安全凭据卡片库 + Concord（FlClash Rust 内核）统一网络总出口。
+- **定位**：单主仓组合式开源 AI 代理发行版（`zerorone/XMuse`, MIT）。基于 Hermes Agent 微内核底座 + GBrain (`PostgreSQL 18 + pgvector 1.0.0`) + Steel Browser (`linux/arm64` 5-Cell 容器池) + Muse 式三态安全凭据卡片库 + Concord（FlClash Rust 内核）统一网络总出口。
 - **变更前置纪律**：每次新增功能、调整架构或修改容量边界前，必须先明确用户目标，并将口语需求映射为标准专业术语同步更新至架构宪章与规格书，绝不私自裁剪核心目标（G1–G5）。
 - **零上游源码吞并**：本仓严禁拷入任何未修改的上游第三方源码（尤其是 GPL-3.0 的 Concord 源码）。全部四个上游依赖的版本/Commit SHA/镜像 Digest/SHA256 唯一声明于 `deploy/upstream.lock.json` 并由 CI 校验。
 
 ## Operating Envelope
 
-- **规模与并发档位**：`T0/T1 个人自托管单机`（1–5 人，主力运行节点为 Apple Silicon Mac Mini 16–32 GB 内存，原生 `linux/arm64` Docker Compose via OrbStack 或 Colima+VZ）。
+- **规模与并发档位**：`T0/T1 个人自托管单机`（1–5 人，主力运行节点为 Apple Silicon Mac Mini 16–32 GB 内存，原生 `linux/arm64` Docker Compose via Lima `vz` + rootless Docker、OrbStack 或 Colima+VZ）。
 - **用户体验面**：`个人自用 + 交互式 Web 控制台（主力）+ 可选手机 QQ 对话`（需清晰展示实时浏览器画面、人机接管状态、三态凭据审批卡片与 10 槽位出口 IP，禁止静默失败或误触发操作；不接入钉钉）。
 - **硬容量边界**：
   - `MAX_CONCURRENT_WINDOWS = 5`（活跃 Chrome Cell 容器硬上限 5 个；静态保存的 Profile 数量不限）；

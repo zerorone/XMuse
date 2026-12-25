@@ -1,4 +1,4 @@
-"""Encrypted Vault persistence layer (PostgreSQL 16 production + SQLite test repository)."""
+"""Encrypted Vault persistence layer (PostgreSQL 18 production + SQLite test repository)."""
 
 from __future__ import annotations
 
@@ -534,7 +534,7 @@ class SqliteVaultRepository:
 
 
 class PostgresVaultRepository:
-    """PostgreSQL 16 repository executing migrations/001_vault_tables.sql via psycopg."""
+    """PostgreSQL 18 repository executing migrations/001_vault_tables.sql via psycopg."""
 
     def __init__(self, dsn: str, *, migration_path: Path | None = None) -> None:
         self._dsn = dsn
