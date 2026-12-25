@@ -9,7 +9,7 @@
 ## Operating Envelope
 
 - **规模与并发档位**：`T0/T1 个人自托管单机`（1–5 人，主力运行节点为 Apple Silicon Mac Mini 16–32 GB 内存，原生 `linux/arm64` Docker Compose via OrbStack 或 Colima+VZ）。
-- **用户体验面**：`个人自用 + 交互式 Web 控制台 / 钉钉客户端`（需清晰展示实时浏览器画面、人机接管状态、三态凭据审批卡片与 10 槽位出口 IP，禁止静默失败或误触发操作）。
+- **用户体验面**：`个人自用 + 交互式 Web 控制台（主力）+ 可选手机 QQ 对话`（需清晰展示实时浏览器画面、人机接管状态、三态凭据审批卡片与 10 槽位出口 IP，禁止静默失败或误触发操作；不接入钉钉）。
 - **硬容量边界**：
   - `MAX_CONCURRENT_WINDOWS = 5`（活跃 Chrome Cell 容器硬上限 5 个；静态保存的 Profile 数量不限）；
   - `MAX_EGRESS_SLOTS = 10`（Concord 专属出口槽位硬上限 10 个，端口 `18001`–`18010`；外部订阅可含数十/上百节点；默认端口 `17890` 走 `MATCH,DIRECT`）。
