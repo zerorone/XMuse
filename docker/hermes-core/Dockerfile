@@ -35,7 +35,7 @@ RUN mkdir -p /opt/hermes /opt/data /opt/xmuse/pydeps && \
       --sealed && \
     rm -rf /opt/hermes/uv-cache /opt/hermes/.venv/.lock && \
     chmod 0644 /opt/hermes/tools/facts.json && \
-    python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps "psycopg[binary]==3.3.11" && \
+    /usr/local/bin/python3 -m pip install --no-cache-dir --target /opt/xmuse/pydeps "psycopg[binary]==3.3.11" && \
     /opt/hermes/.venv/bin/python -c "import hermes_cli.main, agent, gateway.status, psycopg" && \
     command -v hermes >/dev/null
 
