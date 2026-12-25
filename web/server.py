@@ -8,6 +8,7 @@ import importlib.util
 import json
 import mimetypes
 import os
+import posixpath
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +19,7 @@ WEB_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = WEB_ROOT.parent
 
 
-def _load_gbrain_modules() -> tuple[Any, Any]:
+def _load_gbrain_modules() -> tuple[Any, Any, Any, Any, Any]:
     pkg_dir = Path(
         os.environ.get("XMUSE_MEMORY_PLUGIN_DIR", str(REPO_ROOT / "plugins" / "xmuse-memory-gbrain"))
     )
@@ -38,18 +39,28 @@ def _load_gbrain_modules() -> tuple[Any, Any]:
         mod = importlib.util.module_from_spec(spec)
         sys.modules["xmuse_memory_gbrain"] = mod
         spec.loader.exec_module(mod)
-    return mod.GBrainHttpClient, mod.redact_for_egress, mod.resolve_gbrain_token
+    return (
+        mod.GBrainHttpClient,
+        mod.redact_for_egress,
+        mod.resolve_gbrain_token,
+        mod.load_yaml_mapping,
+        mod.assert_builtin_memory_disabled,
+    )
 
 
-GBrainHttpClient, redact_for_egress, resolve_gbrain_token = _load_gbrain_modules()
+(
+    GBrainHttpClient,
+    redact_for_egress,
+    resolve_gbrain_token,
+    load_yaml_mapping,
+    assert_builtin_memory_disabled,
+) = _load_gbrain_modules()
 
 _ALLOWED_HERMES_PREFIXES = ("/api/sessions", "/v1/models", "/v1/capabilities")
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 def _is_allowed_hermes_path(path: str) -> bool:
-    import posixpath
-
     normalized = posixpath.normpath(path)
     return any(
         normalized == prefix or normalized.startswith(f"{prefix}/")
@@ -58,8 +69,6 @@ def _is_allowed_hermes_path(path: str) -> bool:
 
 
 def _is_session_item_path(path: str) -> bool:
-    import posixpath
-
     normalized = posixpath.normpath(path)
     return normalized.startswith("/api/sessions/") and len(normalized) > len("/api/sessions/")
 
@@ -72,6 +81,32 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
         return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError):
         return None
+
+
+def _resolve_api_key(explicit_key: str | None) -> str:
+    if explicit_key is not None:
+        return explicit_key.strip()
+    env_key = os.environ.get("API_SERVER_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_file = os.environ.get("API_SERVER_KEY_FILE", "").strip()
+    if key_file:
+        try:
+            return Path(key_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def _check_single_writer_config(hermes_config_path: Path | None) -> dict[str, Any]:
+    if hermes_config_path is None or not hermes_config_path.is_file():
+        return {"verified": None, "provider": "xmuse-memory-gbrain"}
+    try:
+        cfg = load_yaml_mapping(hermes_config_path.read_text(encoding="utf-8"))
+        assert_builtin_memory_disabled(cfg)
+        return {"verified": True, "provider": cfg.get("memory", {}).get("provider")}
+    except Exception as exc:
+        return {"verified": False, "error": str(exc)}
 
 
 def _proxy_hermes_request(
@@ -97,39 +132,57 @@ def _proxy_hermes_request(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    headers_sent = False
+    is_sse = False
     try:
         conn.request(method, target_path, body=body, headers=headers)
         upstream = conn.getresponse()
         ctype = upstream.getheader("Content-Type", "application/json")
         is_sse = "text/event-stream" in ctype.lower()
 
-        handler.send_response(upstream.status)
-        handler.send_header("Content-Type", ctype)
-        handler.send_header("Cache-Control", "no-cache")
         if not is_sse:
+            # Buffer complete upstream body before committing HTTP status line to prevent double responses.
             payload = upstream.read()
+            handler.send_response(upstream.status)
+            handler.send_header("Content-Type", ctype)
+            handler.send_header("Cache-Control", "no-cache")
             handler.send_header("Content-Length", str(len(payload)))
             handler.end_headers()
+            headers_sent = True
             handler.wfile.write(payload)
             return
 
+        handler.send_response(upstream.status)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Cache-Control", "no-cache")
         handler.send_header("X-Accel-Buffering", "no")
         handler.end_headers()
+        headers_sent = True
         while True:
             line = upstream.readline()
             if not line:
                 break
             handler.wfile.write(line)
             handler.wfile.flush()
-    except OSError as exc:
-        err = json.dumps(
-            {"error": "hermes_upstream_unreachable", "detail": str(exc)}, ensure_ascii=False
-        ).encode("utf-8")
-        handler.send_response(502)
-        handler.send_header("Content-Type", "application/json")
-        handler.send_header("Content-Length", str(len(err)))
-        handler.end_headers()
-        handler.wfile.write(err)
+    except (OSError, http.client.HTTPException) as exc:
+        if not headers_sent:
+            err = json.dumps(
+                {"error": "hermes_upstream_unreachable", "detail": str(exc)}, ensure_ascii=False
+            ).encode("utf-8")
+            handler.send_response(502)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(err)))
+            handler.end_headers()
+            handler.wfile.write(err)
+        elif is_sse:
+            try:
+                err_frame = (
+                    f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+                ).encode("utf-8")
+                handler.wfile.write(err_frame)
+                handler.wfile.flush()
+            except OSError:
+                pass
     finally:
         conn.close()
 
@@ -142,26 +195,37 @@ def create_server(
     hermes_api_key: str | None = None,
     gbrain_url: str | None = None,
     gbrain_token: str | None = None,
-    gbrain_data_dir: Path | None = None,
+    gbrain_status_dir: Path | None = None,
+    hermes_config_path: Path | None = None,
     web_root: Path = WEB_ROOT,
 ) -> ThreadingHTTPServer:
     resolved_hermes = (
         hermes_url if hermes_url is not None else os.environ.get("XMUSE_HERMES_API_URL", "http://xmuse-core:8642")
     ).rstrip("/")
-    resolved_api_key = (
-        hermes_api_key if hermes_api_key is not None else os.environ.get("API_SERVER_KEY", "")
-    ).strip()
     resolved_gbrain = (
         gbrain_url if gbrain_url is not None else os.environ.get("XMUSE_GBRAIN_URL", "http://xmuse-gbrain:3131")
     ).rstrip("/")
-    resolved_gbrain_token = resolve_gbrain_token(gbrain_token)
-    resolved_data_dir = (
-        gbrain_data_dir
-        if gbrain_data_dir is not None
-        else Path(os.environ.get("GBRAIN_DATA_DIR", "/data/gbrain"))
+    resolved_status_dir = (
+        gbrain_status_dir
+        if gbrain_status_dir is not None
+        else Path(os.environ.get("XMUSE_GBRAIN_STATUS_DIR", "/data/gbrain-status"))
     )
-    gbrain_client = GBrainHttpClient(resolved_gbrain, token=resolved_gbrain_token)
+    resolved_hermes_cfg = (
+        hermes_config_path
+        if hermes_config_path is not None
+        else (
+            Path(os.environ["XMUSE_HERMES_CONFIG_PATH"])
+            if os.environ.get("XMUSE_HERMES_CONFIG_PATH")
+            else None
+        )
+    )
     static_root = web_root.resolve()
+
+    def _get_gbrain_client() -> Any:
+        return GBrainHttpClient(resolved_gbrain, token=resolve_gbrain_token(gbrain_token))
+
+    def _get_api_key() -> str:
+        return _resolve_api_key(hermes_api_key)
 
     class ConsoleHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -228,22 +292,27 @@ def create_server(
                 return
 
             if path == "/api/memory/health":
+                client = _get_gbrain_client()
                 try:
-                    live = gbrain_client.health(timeout_s=3.0)
+                    live = client.health(timeout_s=3.0)
                     healthy = True
                 except Exception as exc:
                     live = {"status": "unreachable", "detail": str(exc)}
                     healthy = False
+                i1_check = _check_single_writer_config(resolved_hermes_cfg)
                 self._send_json(
                     200 if healthy else 503,
                     {
                         "healthy": healthy,
                         "gbrain": live,
-                        "builtin_memory_disabled": True,
-                        "provider": "xmuse-memory-gbrain",
+                        "single_writer": i1_check,
                         "maintenance": {
-                            "sweep": _read_json_file(resolved_data_dir / "maintenance-sweep-latest.json"),
-                            "doctor": _read_json_file(resolved_data_dir / "maintenance-doctor-latest.json"),
+                            "sweep": _read_json_file(
+                                resolved_status_dir / "maintenance-sweep-latest.json"
+                            ),
+                            "doctor": _read_json_file(
+                                resolved_status_dir / "maintenance-doctor-latest.json"
+                            ),
                         },
                     },
                 )
@@ -261,7 +330,7 @@ def create_server(
                     return
                 scrubbed = redact_for_egress(raw_q, urls=True)
                 try:
-                    hits = gbrain_client.search(scrubbed, limit=limit, timeout_s=8.0)
+                    hits = _get_gbrain_client().search(scrubbed, limit=limit, timeout_s=8.0)
                 except Exception as exc:
                     self._send_json(
                         502,
@@ -282,7 +351,7 @@ def create_server(
                 _proxy_hermes_request(
                     self,
                     hermes_url=resolved_hermes,
-                    api_key=resolved_api_key,
+                    api_key=_get_api_key(),
                     method="GET",
                     target_path=self.path,
                 )
@@ -299,7 +368,7 @@ def create_server(
                 _proxy_hermes_request(
                     self,
                     hermes_url=resolved_hermes,
-                    api_key=resolved_api_key,
+                    api_key=_get_api_key(),
                     method="POST",
                     target_path=self.path,
                     body=body,
@@ -318,7 +387,7 @@ def create_server(
             _proxy_hermes_request(
                 self,
                 hermes_url=resolved_hermes,
-                api_key=resolved_api_key,
+                api_key=_get_api_key(),
                 method=method,
                 target_path=self.path,
                 body=body,

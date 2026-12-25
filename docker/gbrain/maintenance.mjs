@@ -3,10 +3,12 @@
  * XMuse GBrain scheduled maintenance daemon:
  * - Every 6h (21600s): `gbrain sweep --once --json` -> maintenance-sweep-latest.json
  * - Every 24h (86400s): `gbrain doctor --alert --json` -> maintenance-doctor-latest.json
+ * - `--healthcheck`: verifies both reports exist, succeeded (`ok === true`, `exit_code === 0`),
+ *   carry no doctor alert, and are fresh within their schedule windows.
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,22 +72,75 @@ export function runMaintenanceTask({
   return record;
 }
 
-export function runMaintenanceCycle({ dataDir, runner, now = () => new Date().toISOString() }) {
+export function runMaintenanceCycle({ statusDir, runner, now = () => new Date().toISOString() }) {
   const doctor = runMaintenanceTask({
     taskName: "doctor",
     cliArgs: ["doctor", "--alert", "--json"],
-    outputPath: path.join(dataDir, "maintenance-doctor-latest.json"),
+    outputPath: path.join(statusDir, "maintenance-doctor-latest.json"),
     runner,
     now,
   });
   const sweep = runMaintenanceTask({
     taskName: "sweep",
     cliArgs: ["sweep", "--once", "--json"],
-    outputPath: path.join(dataDir, "maintenance-sweep-latest.json"),
+    outputPath: path.join(statusDir, "maintenance-sweep-latest.json"),
     runner,
     now,
   });
   return { doctor, sweep };
+}
+
+function validateReportFile(filePath, maxAgeMs, nowMs, { checkDoctorAlert = false } = {}) {
+  if (!existsSync(filePath)) {
+    return { ok: false, reason: `missing ${path.basename(filePath)}` };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(filePath, "utf-8"));
+  } catch {
+    return { ok: false, reason: `invalid JSON in ${path.basename(filePath)}` };
+  }
+  if (!doc || typeof doc !== "object") {
+    return { ok: false, reason: `empty report in ${path.basename(filePath)}` };
+  }
+  if (doc.ok !== true || doc.exit_code !== 0) {
+    return { ok: false, reason: `${path.basename(filePath)} failed (exit_code=${doc.exit_code})` };
+  }
+  const updatedMs = Date.parse(String(doc.updated_at || ""));
+  if (!Number.isFinite(updatedMs) || nowMs - updatedMs > maxAgeMs) {
+    return { ok: false, reason: `${path.basename(filePath)} is stale` };
+  }
+  if (checkDoctorAlert) {
+    const level = doc?.alert?.level;
+    if (level && level !== "none" && level !== "ok") {
+      return { ok: false, reason: `doctor alert active: ${level}` };
+    }
+  }
+  return { ok: true };
+}
+
+export function checkMaintenanceHealth({
+  statusDir,
+  sweepIntervalS = DEFAULT_SWEEP_INTERVAL_S,
+  doctorIntervalS = DEFAULT_DOCTOR_INTERVAL_S,
+  nowMs = Date.now(),
+}) {
+  const sweepCheck = validateReportFile(
+    path.join(statusDir, "maintenance-sweep-latest.json"),
+    sweepIntervalS * 2000 + 600_000,
+    nowMs,
+  );
+  if (!sweepCheck.ok) return sweepCheck;
+
+  const doctorCheck = validateReportFile(
+    path.join(statusDir, "maintenance-doctor-latest.json"),
+    doctorIntervalS * 2000 + 600_000,
+    nowMs,
+    { checkDoctorAlert: true },
+  );
+  if (!doctorCheck.ok) return doctorCheck;
+
+  return { ok: true };
 }
 
 function defaultRunner(cliArgs) {
@@ -102,12 +157,21 @@ function envPositiveInt(name, fallback) {
 }
 
 function main() {
-  const dataDir = process.env.GBRAIN_HOME || "/data/gbrain";
-  const sweepIntervalMs = envPositiveInt("XMUSE_SWEEP_INTERVAL_SECONDS", DEFAULT_SWEEP_INTERVAL_S) * 1000;
-  const doctorIntervalMs = envPositiveInt("XMUSE_DOCTOR_INTERVAL_SECONDS", DEFAULT_DOCTOR_INTERVAL_S) * 1000;
-  const once = process.argv.includes("--once");
+  const statusDir = process.env.XMUSE_GBRAIN_STATUS_DIR || "/data/gbrain-status";
+  const sweepIntervalS = envPositiveInt("XMUSE_SWEEP_INTERVAL_SECONDS", DEFAULT_SWEEP_INTERVAL_S);
+  const doctorIntervalS = envPositiveInt("XMUSE_DOCTOR_INTERVAL_SECONDS", DEFAULT_DOCTOR_INTERVAL_S);
 
-  const initial = runMaintenanceCycle({ dataDir, runner: defaultRunner });
+  if (process.argv.includes("--healthcheck")) {
+    const verdict = checkMaintenanceHealth({ statusDir, sweepIntervalS, doctorIntervalS });
+    if (!verdict.ok) {
+      process.stderr.write(`[xmuse-gbrain-maintenance] unhealthy: ${verdict.reason}\n`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  const once = process.argv.includes("--once");
+  const initial = runMaintenanceCycle({ statusDir, runner: defaultRunner });
   console.log(
     JSON.stringify({
       event: "maintenance.cycle",
@@ -124,21 +188,21 @@ function main() {
     const rec = runMaintenanceTask({
       taskName: "sweep",
       cliArgs: ["sweep", "--once", "--json"],
-      outputPath: path.join(dataDir, "maintenance-sweep-latest.json"),
+      outputPath: path.join(statusDir, "maintenance-sweep-latest.json"),
       runner: defaultRunner,
     });
     console.log(JSON.stringify({ event: "maintenance.sweep", ok: rec.ok, updated_at: rec.updated_at }));
-  }, sweepIntervalMs);
+  }, sweepIntervalS * 1000);
 
   const doctorTimer = setInterval(() => {
     const rec = runMaintenanceTask({
       taskName: "doctor",
       cliArgs: ["doctor", "--alert", "--json"],
-      outputPath: path.join(dataDir, "maintenance-doctor-latest.json"),
+      outputPath: path.join(statusDir, "maintenance-doctor-latest.json"),
       runner: defaultRunner,
     });
     console.log(JSON.stringify({ event: "maintenance.doctor", ok: rec.ok, updated_at: rec.updated_at }));
-  }, doctorIntervalMs);
+  }, doctorIntervalS * 1000);
 
   const stop = () => {
     clearInterval(sweepTimer);

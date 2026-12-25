@@ -7,106 +7,152 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <aside class="rail rail-left" id="sessions-rail" aria-label="会话列表">
-        <div class="brand-header">
-          <div class="brand-row">
+    <div class="ambient-layer" aria-hidden="true">
+      <div class="mist-orb mist-orb-a"></div>
+      <div class="mist-orb mist-orb-b"></div>
+      <canvas id="ambient-particles" class="ambient-canvas"></canvas>
+    </div>
+
+    <div class="app-shell" id="app-shell">
+      <aside class="glass-dock rail rail-left" id="sessions-rail" aria-label="会话列表">
+        <div class="dock-head">
+          <div class="brand-lockup">
             <span class="brand-mark" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                <rect x="3" y="3" width="18" height="18" rx="6" stroke="currentColor" stroke-width="1.8" />
-                <path d="M8.5 8.5L15.5 15.5M15.5 8.5L8.5 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <circle cx="9.5" cy="12" r="5.5" stroke="currentColor" stroke-width="1.6" opacity="0.88" />
+                <circle cx="14.5" cy="12" r="5.5" stroke="currentColor" stroke-width="1.6" opacity="0.42" />
+                <circle cx="12" cy="12" r="1.6" fill="currentColor" />
               </svg>
             </span>
-            <div>
+            <div class="brand-copy">
               <h1 class="brand-title">XMuse</h1>
-              <p class="brand-sub">Hermes · GBrain 单写者</p>
+              <p class="brand-sub">Hermes · GBrain</p>
             </div>
           </div>
-          <button type="button" class="btn btn-primary btn-full" id="new-session-btn">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          <button type="button" class="icon-btn dock-close-btn" id="collapse-sessions-btn" aria-label="收起会话侧栏" title="收起侧栏">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M9.8 3.8L5.6 8l4.2 4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            <span>新建会话</span>
           </button>
         </div>
 
-        <div class="rail-section-head">
-          <span class="section-label">会话</span>
-          <span class="count-badge tabular" id="session-count">0</span>
+        <button type="button" class="pill-btn pill-primary btn-full" id="new-session-btn">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+          <span>新建对话</span>
+        </button>
+
+        <div class="dock-section-head">
+          <span class="section-label">最近会话</span>
+          <span class="count-chip tabular" id="session-count">0</span>
         </div>
 
         <nav class="session-list" id="session-list" aria-label="历史会话"></nav>
 
-        <div class="rail-footer">
-          <div class="invariant-card">
-            <div class="invariant-row">
-              <span class="status-dot" id="gbrain-dot"></span>
-              <span class="invariant-title" id="gbrain-status-label">正在检查 GBrain</span>
-            </div>
-            <p class="invariant-meta">Hermes 内置可变记忆已关闭，长期记忆唯一经由 PostgreSQL + pgvector。</p>
-          </div>
+        <div class="dock-footer">
+          <button type="button" class="status-capsule" id="status-capsule-btn" title="查看 GBrain 记忆与健康状态">
+            <span class="status-dot" id="gbrain-dot"></span>
+            <span class="status-capsule-text" id="gbrain-status-label">检查 GBrain 状态</span>
+            <span class="status-tag">单写者</span>
+          </button>
         </div>
       </aside>
 
       <main class="workspace" aria-label="对话工作区">
         <header class="workspace-header">
           <div class="header-left">
-            <button type="button" class="icon-btn mobile-only" id="toggle-sessions-btn" aria-label="切换会话列表">
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <button type="button" class="icon-btn" id="toggle-sessions-btn" aria-label="展开或收起会话列表" title="会话侧栏">
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="3" stroke="currentColor" stroke-width="1.45" />
+                <path d="M7.5 3.75v12.5" stroke="currentColor" stroke-width="1.45" />
               </svg>
             </button>
             <div class="session-heading">
-              <h2 class="active-session-title" id="active-session-title">准备开始新对话</h2>
-              <span class="stream-state" id="stream-state">就绪</span>
+              <h2 class="active-session-title" id="active-session-title">新对话</h2>
+              <span class="stream-pill" id="stream-state">就绪</span>
             </div>
           </div>
+
           <div class="header-actions">
-            <button type="button" class="btn btn-ghost mobile-only" id="toggle-memory-btn">
-              <span>记忆面板</span>
+            <button type="button" class="pill-btn pill-glass" id="toggle-memory-btn" aria-label="切换 GBrain 记忆面板">
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5" />
+                <path d="M12.2 12.2L15.5 15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <span>记忆召回</span>
+              <span class="inline-count tabular" id="header-hit-count">0</span>
             </button>
           </div>
         </header>
 
         <section class="message-timeline" id="message-timeline" aria-live="polite">
-          <div class="empty-stage" id="empty-stage">
-            <div class="empty-wireframe" aria-hidden="true">
-              <div class="wf-line wf-short"></div>
-              <div class="wf-line wf-long"></div>
-              <div class="wf-line wf-mid"></div>
+          <div class="hero-empty" id="empty-stage">
+            <div class="hero-halo" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                <circle cx="9.5" cy="12" r="5.5" stroke="currentColor" stroke-width="1.5" opacity="0.9" />
+                <circle cx="14.5" cy="12" r="5.5" stroke="currentColor" stroke-width="1.5" opacity="0.38" />
+                <circle cx="12" cy="12" r="1.7" fill="currentColor" />
+              </svg>
             </div>
-            <h3 class="empty-title">所有长期记忆汇入单一知识图谱</h3>
-            <p class="empty-desc">
-              发送任意问题或事实记录，XMuse 会经由 Hermes 实时流式回复，并同步在右侧展示 GBrain 混合检索召回的关联知识条目。
+            <h3 class="hero-title">记忆归于一处，对话即刻召回</h3>
+            <p class="hero-subtitle">
+              Hermes 微内核驱动实时流式对话，长期记忆唯一写入 GBrain（PostgreSQL + pgvector），随时透明可查。
             </p>
-            <div class="starter-row" id="starter-row">
-              <button type="button" class="starter-pill" data-prompt="记住：我的 Mac Mini 主机通过 OrbStack 运行原生 arm64 容器。">
-                记录 Mac Mini 运行环境
+            <div class="starter-grid" id="starter-row">
+              <button
+                type="button"
+                class="starter-card"
+                data-prompt="记住：我的 Mac Mini 主机通过 OrbStack 运行原生 arm64 容器。"
+              >
+                <span class="starter-badge badge-blue">记忆写入</span>
+                <span class="starter-card-title">记录 Mac Mini 运行环境</span>
+                <span class="starter-card-desc">脱敏同步至 GBrain 知识图谱</span>
               </button>
-              <button type="button" class="starter-pill" data-prompt="检索一下我之前记录过的 Mac Mini 与网络配置偏好。">
-                召回历史配置偏好
+              <button
+                type="button"
+                class="starter-card"
+                data-prompt="检索一下我之前记录过的 Mac Mini 与网络配置偏好。"
+              >
+                <span class="starter-badge badge-peach">混合检索</span>
+                <span class="starter-card-title">召回历史配置偏好</span>
+                <span class="starter-card-desc">右侧同步展示命中片段与得分</span>
               </button>
-              <button type="button" class="starter-pill" data-prompt="总结当前 XMuse 的记忆架构与单写者边界。">
-                查看记忆架构边界
+              <button
+                type="button"
+                class="starter-card"
+                data-prompt="总结当前 XMuse 的记忆架构与单写者边界。"
+              >
+                <span class="starter-badge badge-mint">架构核验</span>
+                <span class="starter-card-title">查看单写者记忆边界</span>
+                <span class="starter-card-desc">确认内置可变记忆已关闭</span>
               </button>
             </div>
           </div>
         </section>
 
-        <form class="composer-shell" id="composer-form" autocomplete="off">
-          <div class="composer-card">
+        <form class="composer-dock" id="composer-form" autocomplete="off">
+          <div class="composer-glass">
             <label class="sr-only" for="composer-input">输入对话内容</label>
             <textarea
               id="composer-input"
               class="composer-input"
               rows="2"
-              placeholder="输入消息，Enter 发送，Shift + Enter 换行..."
+              placeholder="输入想法、事实或问题，Enter 发送，Shift + Enter 换行..."
             ></textarea>
             <div class="composer-bar">
-              <span class="composer-hint" id="composer-hint">脱敏后写入 GBrain · 预取超时 8s 自动降级</span>
-              <div class="composer-buttons">
-                <button type="button" class="btn btn-ghost hidden" id="stop-btn">停止生成</button>
-                <button type="submit" class="btn btn-primary send-btn" id="send-btn">发送</button>
+              <span class="composer-meta" id="composer-hint">
+                <span class="meta-dot" aria-hidden="true"></span>
+                <span>GBrain 脱敏同步 · 预取 8s 自动降级</span>
+              </span>
+              <div class="composer-actions">
+                <button type="button" class="pill-btn pill-subtle hidden" id="stop-btn">停止</button>
+                <button type="submit" class="pill-btn pill-primary send-pill" id="send-btn" aria-label="发送消息">
+                  <span>发送</span>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 12.6V3.6M4.2 7.2L8 3.4l3.8 3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
@@ -114,58 +160,72 @@
         </form>
       </main>
 
-      <aside class="rail rail-right" id="memory-rail" aria-label="GBrain 记忆召回与检索">
+      <aside class="glass-dock rail rail-right" id="memory-rail" aria-label="GBrain 记忆召回与检索">
         <div class="inspector-header">
           <div>
-            <h2 class="inspector-title">GBrain 记忆召回</h2>
-            <p class="inspector-sub">只读混合检索 · PostgreSQL pgvector</p>
+            <div class="inspector-title-row">
+              <h2 class="inspector-title">GBrain 记忆</h2>
+              <span class="readonly-pill">只读</span>
+            </div>
+            <p class="inspector-sub">PostgreSQL · pgvector 混合检索</p>
           </div>
-          <button type="button" class="icon-btn" id="refresh-health-btn" aria-label="刷新 GBrain 健康状态" title="刷新健康状态">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 3.2v2.6h-2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
+          <div class="inspector-header-actions">
+            <button type="button" class="icon-btn" id="refresh-health-btn" aria-label="刷新 GBrain 健康状态" title="刷新健康状态">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 3.2v2.6h-2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button type="button" class="icon-btn" id="collapse-memory-btn" aria-label="收起记忆面板" title="收起面板">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M6.2 3.8L10.4 8l-4.2 4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <form class="memory-search-form" id="memory-search-form">
+        <form class="search-capsule" id="memory-search-form">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5" />
+            <path d="M12.2 12.2L15.5 15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
           <label class="sr-only" for="memory-search-input">搜索 GBrain 记忆</label>
           <input
             type="search"
             id="memory-search-input"
             class="search-input"
-            placeholder="输入关键词检索 GBrain 知识条目..."
+            placeholder="检索知识条目、实体或偏好..."
           />
-          <button type="submit" class="btn btn-soft" id="memory-search-btn">检索</button>
+          <button type="submit" class="search-submit" id="memory-search-btn">检索</button>
         </form>
 
-        <div class="inspector-meta-row">
+        <div class="dock-section-head">
           <span class="section-label" id="memory-results-heading">最近召回条目</span>
-          <span class="count-badge tabular" id="memory-hit-count">0</span>
+          <span class="count-chip tabular" id="memory-hit-count">0</span>
         </div>
 
         <div class="memory-list" id="memory-list">
           <div class="mini-empty">
-            <p class="mini-empty-title">尚无召回条目</p>
-            <p class="mini-empty-desc">发起对话或在上方输入关键词，查看 GBrain 命中的知识片段与相关度得分。</p>
+            <p class="mini-empty-title">准备就绪</p>
+            <p class="mini-empty-desc">对话时将自动展示关联召回，也可在上方输入关键词即时检索。</p>
           </div>
         </div>
 
-        <section class="health-panel" aria-label="维护任务状态">
+        <section class="health-glass" aria-label="维护任务状态">
           <div class="health-head">
-            <span class="section-label">维护与健康检查</span>
+            <span class="section-label">守护与健康</span>
             <span class="health-pill" id="doctor-pill">待检测</span>
           </div>
           <dl class="health-grid">
-            <div class="health-item">
-              <dt>GBrain HTTP</dt>
+            <div class="health-tile">
+              <dt>HTTP</dt>
               <dd class="tabular" id="health-http-state">--</dd>
             </div>
-            <div class="health-item">
-              <dt>Sweep (6h)</dt>
+            <div class="health-tile">
+              <dt>Sweep 6h</dt>
               <dd class="tabular" id="health-sweep-state">--</dd>
             </div>
-            <div class="health-item">
-              <dt>Doctor (24h)</dt>
+            <div class="health-tile">
+              <dt>Doctor 24h</dt>
               <dd class="tabular" id="health-doctor-state">--</dd>
             </div>
           </dl>

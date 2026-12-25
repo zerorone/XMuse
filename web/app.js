@@ -3,6 +3,8 @@ import { createConsoleClient } from "./api.js";
 const client = createConsoleClient("");
 
 const els = {
+  appShell: document.getElementById("app-shell"),
+  canvas: document.getElementById("ambient-particles"),
   sessionList: document.getElementById("session-list"),
   sessionCount: document.getElementById("session-count"),
   newSessionBtn: document.getElementById("new-session-btn"),
@@ -20,9 +22,11 @@ const els = {
   memoryInput: document.getElementById("memory-search-input"),
   memoryList: document.getElementById("memory-list"),
   memoryHitCount: document.getElementById("memory-hit-count"),
+  headerHitCount: document.getElementById("header-hit-count"),
   memoryHeading: document.getElementById("memory-results-heading"),
   gbrainDot: document.getElementById("gbrain-dot"),
   gbrainLabel: document.getElementById("gbrain-status-label"),
+  statusCapsuleBtn: document.getElementById("status-capsule-btn"),
   doctorPill: document.getElementById("doctor-pill"),
   healthHttp: document.getElementById("health-http-state"),
   healthSweep: document.getElementById("health-sweep-state"),
@@ -31,7 +35,9 @@ const els = {
   sessionsRail: document.getElementById("sessions-rail"),
   memoryRail: document.getElementById("memory-rail"),
   toggleSessionsBtn: document.getElementById("toggle-sessions-btn"),
+  collapseSessionsBtn: document.getElementById("collapse-sessions-btn"),
   toggleMemoryBtn: document.getElementById("toggle-memory-btn"),
+  collapseMemoryBtn: document.getElementById("collapse-memory-btn"),
   scrim: document.getElementById("drawer-scrim"),
   toast: document.getElementById("toast"),
 };
@@ -43,7 +49,13 @@ const state = {
   streaming: false,
   abortController: null,
   toastTimer: null,
+  sessionLoadSeq: 0,
+  memorySearchSeq: 0,
 };
+
+function isCompactViewport() {
+  return window.matchMedia("(max-width: 1080px)").matches;
+}
 
 function showToast(text) {
   els.toast.textContent = text;
@@ -70,10 +82,109 @@ function closeDrawers() {
   els.scrim.classList.add("hidden");
 }
 
-function openDrawer(rail) {
-  closeDrawers();
-  rail.classList.add("is-open");
-  els.scrim.classList.remove("hidden");
+function toggleLeftPanel() {
+  if (isCompactViewport()) {
+    const opening = !els.sessionsRail.classList.contains("is-open");
+    closeDrawers();
+    if (opening) {
+      els.sessionsRail.classList.add("is-open");
+      els.scrim.classList.remove("hidden");
+    }
+    return;
+  }
+  els.appShell.classList.toggle("left-collapsed");
+}
+
+function toggleRightPanel(forceOpen = false) {
+  if (isCompactViewport()) {
+    const opening = forceOpen || !els.memoryRail.classList.contains("is-open");
+    closeDrawers();
+    if (opening) {
+      els.memoryRail.classList.add("is-open");
+      els.scrim.classList.remove("hidden");
+    }
+    return;
+  }
+  if (forceOpen) {
+    els.appShell.classList.remove("right-collapsed");
+  } else {
+    els.appShell.classList.toggle("right-collapsed");
+  }
+}
+
+/* 00 Antigravity subtle pastel floating dust particles */
+function initAmbientParticles() {
+  const canvas = els.canvas;
+  if (!canvas || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const colors = [
+    "rgba(142, 180, 227, 0.42)",
+    "rgba(229, 179, 148, 0.36)",
+    "rgba(155, 206, 152, 0.36)",
+    "rgba(182, 190, 200, 0.34)",
+  ];
+  let width = 0;
+  let height = 0;
+  const pointer = { x: -999, y: -999 };
+  const dots = Array.from({ length: 28 }, (_, i) => ({
+    x: Math.random() * window.innerWidth,
+    y: Math.random() * window.innerHeight,
+    vx: (Math.random() - 0.5) * 0.24,
+    vy: (Math.random() - 0.5) * 0.2,
+    r: 1.4 + (i % 3) * 0.9,
+    color: colors[i % colors.length],
+  }));
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  resize();
+  window.addEventListener("resize", resize, { passive: true });
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+    },
+    { passive: true },
+  );
+
+  function frame() {
+    if (!document.hidden) {
+      ctx.clearRect(0, 0, width, height);
+      for (const dot of dots) {
+        const dx = dot.x - pointer.x;
+        const dy = dot.y - pointer.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < 120) {
+          dot.x += (dx / dist) * 0.35;
+          dot.y += (dy / dist) * 0.35;
+        }
+        dot.x += dot.vx;
+        dot.y += dot.vy;
+        if (dot.x < -10) dot.x = width + 10;
+        if (dot.x > width + 10) dot.x = -10;
+        if (dot.y < -10) dot.y = height + 10;
+        if (dot.y > height + 10) dot.y = -10;
+
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, dot.r, 0, Math.PI * 2);
+        ctx.fillStyle = dot.color;
+        ctx.fill();
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
 }
 
 function renderSessions() {
@@ -83,7 +194,7 @@ function renderSessions() {
     const empty = document.createElement("div");
     empty.className = "mini-empty";
     empty.innerHTML =
-      '<p class="mini-empty-title">暂无会话</p><p class="mini-empty-desc">点击上方「新建会话」或直接发送消息。</p>';
+      '<p class="mini-empty-title">暂无历史会话</p><p class="mini-empty-desc">直接发送消息或点击「新建对话」开始。</p>';
     els.sessionList.appendChild(empty);
     return;
   }
@@ -104,7 +215,7 @@ function renderSessions() {
     btn.append(title, meta);
     btn.addEventListener("click", () => {
       closeDrawers();
-      selectSession(sess.id);
+      void selectSession(sess.id);
     });
     els.sessionList.appendChild(btn);
   }
@@ -139,7 +250,7 @@ function renderMessages() {
 
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble";
-    bubble.textContent = msg.content || (msg.pending ? "正在思考并检索 GBrain..." : "");
+    bubble.textContent = msg.content || (msg.pending ? "正在检索 GBrain 并生成回复..." : "");
     row.appendChild(bubble);
     els.timeline.appendChild(row);
   }
@@ -148,14 +259,18 @@ function renderMessages() {
 
 function renderMemoryHits(hits, headingText) {
   els.memoryHeading.textContent = headingText;
-  els.memoryHitCount.textContent = String(hits.length);
+  const countStr = String(hits.length);
+  els.memoryHitCount.textContent = countStr;
+  if (els.headerHitCount) {
+    els.headerHitCount.textContent = countStr;
+  }
   els.memoryList.innerHTML = "";
 
   if (hits.length === 0) {
     const empty = document.createElement("div");
     empty.className = "mini-empty";
     empty.innerHTML =
-      '<p class="mini-empty-title">未命中相关记忆</p><p class="mini-empty-desc">尝试换用更具体的实体词，或继续对话积累知识条目。</p>';
+      '<p class="mini-empty-title">未命中相关记忆</p><p class="mini-empty-desc">换用更具体的实体词，或继续对话沉淀知识条目。</p>';
     els.memoryList.appendChild(empty);
     return;
   }
@@ -192,24 +307,44 @@ async function refreshMemoryHealth() {
     const health = await client.getMemoryHealth();
     const ok = Boolean(health.healthy);
     els.gbrainDot.className = `status-dot ${ok ? "is-ok" : "is-err"}`;
-    els.gbrainLabel.textContent = ok ? "GBrain 在线 (单写者)" : "GBrain 未连接";
+    els.gbrainLabel.textContent = ok ? "GBrain 在线" : "GBrain 未连接";
     els.healthHttp.textContent = ok ? "正常" : "不可达";
 
     const sweep = health.maintenance?.sweep;
     const doctor = health.maintenance?.doctor;
-    els.healthSweep.textContent = sweep ? "已记录" : "待首次运行";
+    const sweepRan = Boolean(sweep && typeof sweep === "object");
+    const sweepOk = sweepRan && sweep.ok === true && Number(sweep.exit_code ?? 0) === 0;
+    els.healthSweep.textContent = !sweepRan ? "待首次运行" : sweepOk ? "正常" : "失败";
+
+    const doctorRan = Boolean(doctor && typeof doctor === "object");
     const doctorAlert = doctor?.alert?.level || doctor?.status;
-    const doctorOk = ok && (!doctorAlert || doctorAlert === "none" || doctorAlert === "ok");
-    els.healthDoctor.textContent = !doctor
+    const doctorOk =
+      doctorRan &&
+      doctor.ok === true &&
+      Number(doctor.exit_code ?? 0) === 0 &&
+      (!doctorAlert || doctorAlert === "none" || doctorAlert === "ok");
+    els.healthDoctor.textContent = !doctorRan
       ? "待首次运行"
       : doctorOk
         ? "无告警"
-        : String(doctorAlert);
-    els.doctorPill.className = `health-pill ${doctorOk ? "is-ok" : "is-err"}`;
-    els.doctorPill.textContent = doctorOk ? "健康" : "需检查";
+        : doctorAlert && doctorAlert !== "none" && doctorAlert !== "ok"
+          ? String(doctorAlert)
+          : "异常";
+
+    const singleWriterBroken = health.single_writer?.verified === false;
+    if (!ok || singleWriterBroken || (sweepRan && !sweepOk) || (doctorRan && !doctorOk)) {
+      els.doctorPill.className = "health-pill is-err";
+      els.doctorPill.textContent = "需检查";
+    } else if (sweepOk && doctorOk) {
+      els.doctorPill.className = "health-pill is-ok";
+      els.doctorPill.textContent = "健康";
+    } else {
+      els.doctorPill.className = "health-pill";
+      els.doctorPill.textContent = "待首次巡检";
+    }
   } catch {
     els.gbrainDot.className = "status-dot is-err";
-    els.gbrainLabel.textContent = "健康接口不可达";
+    els.gbrainLabel.textContent = "健康接口异常";
     els.healthHttp.textContent = "异常";
     els.doctorPill.className = "health-pill is-err";
     els.doctorPill.textContent = "离线";
@@ -219,11 +354,14 @@ async function refreshMemoryHealth() {
 async function runMemorySearch(query, heading = "检索结果") {
   const trimmed = (query || "").trim();
   if (!trimmed) return;
+  const seq = ++state.memorySearchSeq;
   try {
     const res = await client.searchMemory(trimmed, 8);
+    if (seq !== state.memorySearchSeq) return;
     renderMemoryHits(res.hits || [], heading);
   } catch {
-    renderMemoryHits([], `${heading}（检索暂不可用）`);
+    if (seq !== state.memorySearchSeq) return;
+    renderMemoryHits([], `${heading}（暂不可用）`);
   }
 }
 
@@ -241,22 +379,29 @@ async function loadSessions() {
 }
 
 async function selectSession(sessionId) {
+  if (state.streaming && state.abortController) {
+    state.abortController.abort();
+  }
+  const seq = ++state.sessionLoadSeq;
   state.activeSessionId = sessionId;
   const active = state.sessions.find((s) => s.id === sessionId);
   els.activeTitle.textContent = active ? active.title : sessionId;
   renderSessions();
   showChatError("");
   try {
-    state.messages = await client.getMessages(sessionId);
+    const msgs = await client.getMessages(sessionId);
+    if (seq !== state.sessionLoadSeq || state.activeSessionId !== sessionId) return;
+    state.messages = msgs;
     renderMessages();
   } catch (err) {
+    if (seq !== state.sessionLoadSeq || state.activeSessionId !== sessionId) return;
     showChatError(`加载会话消息失败：${err.message}`);
   }
 }
 
 async function ensureActiveSession(initialPrompt) {
   if (state.activeSessionId) return state.activeSessionId;
-  const title = initialPrompt.slice(0, 24) || "新会话";
+  const title = initialPrompt.slice(0, 24) || "新对话";
   const created = await client.createSession(title);
   if (!created.id) {
     throw new Error("创建会话未返回有效 session_id");
@@ -268,11 +413,11 @@ async function ensureActiveSession(initialPrompt) {
   return created.id;
 }
 
-function setStreaming(active) {
+function setStreaming(active, statusLabel = "") {
   state.streaming = active;
   els.sendBtn.disabled = active;
   els.stopBtn.classList.toggle("hidden", !active);
-  els.streamState.textContent = active ? "流式回复中..." : "就绪";
+  els.streamState.textContent = statusLabel || (active ? "生成中..." : "就绪");
 }
 
 async function handleSend(text) {
@@ -288,6 +433,7 @@ async function handleSend(text) {
     tools: [],
     pending: true,
   };
+  let finalStatusLabel = "就绪";
 
   try {
     const sessionId = await ensureActiveSession(prompt);
@@ -298,7 +444,6 @@ async function handleSend(text) {
     els.composerInput.value = "";
     renderMessages();
 
-    // Parallel read-only recall lookup so the user sees matching GBrain memory immediately.
     void runMemorySearch(prompt, "本轮召回参考");
 
     state.abortController = new AbortController();
@@ -306,6 +451,7 @@ async function handleSend(text) {
       sessionId,
       prompt,
       (evt) => {
+        if (state.activeSessionId !== sessionId) return;
         if (evt.event === "assistant.delta" && evt.data?.delta) {
           assistantMsg.pending = false;
           assistantMsg.content += String(evt.data.delta);
@@ -313,13 +459,24 @@ async function handleSend(text) {
         } else if (evt.event === "tool.started" && evt.data?.tool_name) {
           assistantMsg.tools.push(`调用 ${evt.data.tool_name}`);
           renderMessages();
-        } else if (evt.event === "assistant.completed" && typeof evt.data?.content === "string") {
+        } else if (evt.event === "assistant.completed") {
           assistantMsg.pending = false;
-          if (evt.data.content) {
+          if (typeof evt.data?.content === "string" && evt.data.content) {
             assistantMsg.content = evt.data.content;
           }
+          if (evt.data?.completed === false) {
+            finalStatusLabel = "未完成";
+            showChatError(`回复未完整结束：${evt.data?.error || "达到执行上限或被中断"}`);
+          }
           renderMessages();
+        } else if (evt.event === "run.failed") {
+          finalStatusLabel = "失败";
+          showChatError(`对话运行失败：${evt.data?.error || evt.data?.message || "未知错误"}`);
+        } else if (evt.event === "run.cancelled") {
+          finalStatusLabel = "已取消";
+          showToast("本次对话已取消");
         } else if (evt.event === "error") {
+          finalStatusLabel = "异常";
           showChatError(`回复中断：${evt.data?.message || "未知错误"}`);
         }
       },
@@ -327,8 +484,10 @@ async function handleSend(text) {
     );
   } catch (err) {
     if (err.name === "AbortError") {
+      finalStatusLabel = "已停止";
       showToast("已停止本次生成");
     } else {
+      finalStatusLabel = "异常";
       assistantMsg.pending = false;
       if (!assistantMsg.content) {
         state.messages = state.messages.filter((m) => m !== assistantMsg);
@@ -339,7 +498,7 @@ async function handleSend(text) {
   } finally {
     assistantMsg.pending = false;
     state.abortController = null;
-    setStreaming(false);
+    setStreaming(false, finalStatusLabel);
     renderMessages();
   }
 }
@@ -348,14 +507,18 @@ els.newSessionBtn.addEventListener("click", async () => {
   closeDrawers();
   showChatError("");
   try {
-    const created = await client.createSession(`会话 ${state.sessions.length + 1}`);
+    const created = await client.createSession(`对话 ${state.sessions.length + 1}`);
+    if (!created.id) {
+      throw new Error("创建会话未返回有效 session_id");
+    }
+    state.sessionLoadSeq += 1;
     state.sessions = [created, ...state.sessions];
     state.activeSessionId = created.id;
     state.messages = [];
     els.activeTitle.textContent = created.title;
     renderSessions();
     renderMessages();
-    showToast("已创建新会话");
+    showToast("已创建新对话");
   } catch (err) {
     showChatError(`创建会话失败：${err.message}`);
   }
@@ -378,7 +541,7 @@ els.stopBtn.addEventListener("click", () => {
 });
 
 els.starterRow.addEventListener("click", (event) => {
-  const btn = event.target.closest(".starter-pill");
+  const btn = event.target.closest(".starter-card");
   if (!btn) return;
   const prompt = btn.dataset.prompt || "";
   els.composerInput.value = prompt;
@@ -395,9 +558,13 @@ els.refreshHealthBtn.addEventListener("click", () => {
   showToast("已刷新 GBrain 健康状态");
 });
 
-els.toggleSessionsBtn.addEventListener("click", () => openDrawer(els.sessionsRail));
-els.toggleMemoryBtn.addEventListener("click", () => openDrawer(els.memoryRail));
+els.toggleSessionsBtn.addEventListener("click", toggleLeftPanel);
+els.collapseSessionsBtn.addEventListener("click", toggleLeftPanel);
+els.toggleMemoryBtn.addEventListener("click", () => toggleRightPanel(false));
+els.collapseMemoryBtn.addEventListener("click", () => toggleRightPanel(false));
+els.statusCapsuleBtn.addEventListener("click", () => toggleRightPanel(true));
 els.scrim.addEventListener("click", closeDrawers);
 
+initAmbientParticles();
 void loadSessions();
 void refreshMemoryHealth();

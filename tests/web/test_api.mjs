@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeMessages, normalizeSessions, parseSseBuffer } from "../../web/api.js";
+import {
+  createConsoleClient,
+  normalizeMessages,
+  normalizeSessionRecord,
+  normalizeSessions,
+  parseSseBuffer,
+} from "../../web/api.js";
 
 test("parseSseBuffer handles incremental multi-chunk Hermes SSE frames", () => {
   const chunk1 =
@@ -29,6 +35,15 @@ test("parseSseBuffer ignores comment keepalives and preserves non-JSON text", ()
   assert.equal(events[0].data, "plain text line");
 });
 
+test("normalizeSessionRecord unwraps Hermes POST /api/sessions envelope", () => {
+  const rec = normalizeSessionRecord({
+    object: "hermes.session",
+    session: { id: "sess-hermes-1", title: "Mac Mini 对话", updated_at: "2026-12-25T00:00:00Z" },
+  });
+  assert.equal(rec.id, "sess-hermes-1");
+  assert.equal(rec.title, "Mac Mini 对话");
+});
+
 test("normalizeSessions and normalizeMessages filter and normalize payloads", () => {
   const sessions = normalizeSessions({
     sessions: [
@@ -55,4 +70,24 @@ test("normalizeSessions and normalizeMessages filter and normalize payloads", ()
       ["assistant", "hello"],
     ],
   );
+});
+
+test("streamChat throws when SSE closes before any terminal event", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response('event: assistant.delta\ndata: {"delta":"half"}\n\n', {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    const client = createConsoleClient("http://127.0.0.1:9999");
+    const seen = [];
+    await assert.rejects(
+      () => client.streamChat("s-1", "hi", (evt) => seen.push(evt)),
+      /终态事件/,
+    );
+    assert.equal(seen.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

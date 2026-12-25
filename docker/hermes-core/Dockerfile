@@ -47,11 +47,11 @@ COPY --chown=xmuse:xmuse web /opt/xmuse/web
 COPY --chmod=0755 docker/hermes-core/entrypoint.sh /opt/xmuse/entrypoint.sh
 
 RUN /opt/hermes/.venv/bin/python -c "\
-import importlib.util, pathlib, sys, yaml; \
+import importlib.util, pathlib, sys; \
 pkg = pathlib.Path('/opt/hermes/plugins/memory/xmuse-memory-gbrain'); \
 spec = importlib.util.spec_from_file_location('xmuse_memory_gbrain', pkg / '__init__.py', submodule_search_locations=[str(pkg)]); \
 mod = importlib.util.module_from_spec(spec); sys.modules['xmuse_memory_gbrain'] = mod; spec.loader.exec_module(mod); \
-cfg = yaml.safe_load(pathlib.Path('/opt/xmuse/config.yaml.tmpl').read_text(encoding='utf-8')); \
+cfg = mod.load_yaml_mapping(pathlib.Path('/opt/xmuse/config.yaml.tmpl').read_text(encoding='utf-8')); \
 mod.assert_builtin_memory_disabled(cfg); \
 sys.path.insert(0, '/opt/xmuse/web'); \
 import server; \

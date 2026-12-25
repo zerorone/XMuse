@@ -2,6 +2,14 @@
  * XMuse Web Console API & SSE frame parser (pure ES module, zero external deps).
  */
 
+const TERMINAL_SSE_EVENTS = new Set([
+  "done",
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
+  "error",
+]);
+
 /**
  * Incrementally parse Server-Sent Events frames from a text buffer.
  * Returns { events: Array<{ event: string, data: any }>, rest: string }.
@@ -40,6 +48,15 @@ export function parseSseBuffer(buffer) {
   return { events, rest };
 }
 
+export function normalizeSessionRecord(item, fallbackTitle = "未命名会话") {
+  const src = item && typeof item.session === "object" && item.session !== null ? item.session : item;
+  return {
+    id: String(src?.id || src?.session_id || ""),
+    title: String(src?.title || src?.name || src?.id || fallbackTitle),
+    updatedAt: src?.updated_at || src?.created_at || "",
+  };
+}
+
 export function normalizeSessions(payload) {
   const list = Array.isArray(payload)
     ? payload
@@ -48,11 +65,7 @@ export function normalizeSessions(payload) {
       : Array.isArray(payload?.data)
         ? payload.data
         : [];
-  return list.map((item) => ({
-    id: String(item.id || item.session_id || ""),
-    title: String(item.title || item.name || item.id || "未命名会话"),
-    updatedAt: item.updated_at || item.created_at || "",
-  })).filter((s) => s.id);
+  return list.map((item) => normalizeSessionRecord(item)).filter((s) => s.id);
 }
 
 export function normalizeMessages(payload) {
@@ -99,16 +112,12 @@ export function createConsoleClient(baseUrl = "") {
     async listSessions() {
       return normalizeSessions(await requestJson("/api/sessions"));
     },
-    async createSession(title = "新会话") {
+    async createSession(title = "新对话") {
       const created = await requestJson("/api/sessions", {
         method: "POST",
         body: JSON.stringify({ title }),
       });
-      return {
-        id: String(created.id || created.session_id || ""),
-        title: String(created.title || title),
-        updatedAt: created.updated_at || created.created_at || new Date().toISOString(),
-      };
+      return normalizeSessionRecord(created, title);
     },
     async getMessages(sessionId) {
       const data = await requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
@@ -137,6 +146,14 @@ export function createConsoleClient(baseUrl = "") {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let sawTerminal = false;
+
+      const emit = (evt) => {
+        if (TERMINAL_SSE_EVENTS.has(evt.event)) {
+          sawTerminal = true;
+        }
+        onEvent(evt);
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -145,14 +162,17 @@ export function createConsoleClient(baseUrl = "") {
         const parsed = parseSseBuffer(buffer);
         buffer = parsed.rest;
         for (const evt of parsed.events) {
-          onEvent(evt);
+          emit(evt);
         }
       }
       if (buffer.trim()) {
         const tail = parseSseBuffer(`${buffer}\n\n`);
         for (const evt of tail.events) {
-          onEvent(evt);
+          emit(evt);
         }
+      }
+      if (!sawTerminal) {
+        throw new Error("流式连接在收到终态事件前中断");
       }
     },
     async searchMemory(query, limit = 8) {

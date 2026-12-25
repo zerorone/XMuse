@@ -137,20 +137,40 @@ class GBrainHttpClient:
         return data if isinstance(data, dict) else {"status": "ok"}
 
     def search(
-        self, query: str, *, limit: int = 8, timeout_s: float = DEFAULT_PREFETCH_TIMEOUT_S
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        timeout_s: float = DEFAULT_PREFETCH_TIMEOUT_S,
+        slug_prefix: str = "",
     ) -> list[GBrainHit]:
+        fetch_limit = min(50, limit * 3) if slug_prefix else limit
         payload = self.call_tool(
             "search",
-            {"query": query, "match": "hybrid", "limit": limit},
+            {"query": query, "match": "hybrid", "limit": fetch_limit},
             timeout_s=timeout_s,
         )
-        rows = payload.get("results", []) if isinstance(payload, dict) else []
+        if isinstance(payload, list):
+            rows = payload
+        elif isinstance(payload, dict) and isinstance(payload.get("results"), list):
+            rows = payload["results"]
+        else:
+            rows = []
+
         hits: list[GBrainHit] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             slug = str(row.get("slug") or row.get("id") or "")
-            snippet = str(row.get("snippet") or row.get("content") or row.get("text") or "").strip()
+            if slug_prefix and not slug.startswith(slug_prefix):
+                continue
+            snippet = str(
+                row.get("chunk_text")
+                or row.get("snippet")
+                or row.get("content")
+                or row.get("text")
+                or ""
+            ).strip()
             if not slug and not snippet:
                 continue
             title = str(row.get("title") or slug.rsplit("/", 1)[-1] or "memory")
@@ -167,6 +187,8 @@ class GBrainHttpClient:
                     source_id=str(row.get("source_id") or "default"),
                 )
             )
+            if len(hits) >= limit:
+                break
         return hits
 
     def put_turn_page(
@@ -176,12 +198,14 @@ class GBrainHttpClient:
         user_content: str,
         assistant_content: str,
         platform: str = "web",
+        profile_slug: str = "",
         timeout_s: float = DEFAULT_WRITE_TIMEOUT_S,
     ) -> str:
         safe_session = _safe_segment(session_id)
         ts_ms = int(time.time() * 1000)
         uid = uuid.uuid4().hex[:8]
-        slug = f"sessions/{safe_session}/turn-{ts_ms}-{uid}"
+        prefix = f"profiles/{_safe_segment(profile_slug)}/" if profile_slug else ""
+        slug = f"{prefix}sessions/{safe_session}/turn-{ts_ms}-{uid}"
         markdown = (
             f"# Session {safe_session} Turn\n\n"
             f"- platform: {platform}\n"

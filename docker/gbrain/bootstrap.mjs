@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /**
  * XMuse GBrain container bootstrapper:
- * 1. Applies PostgreSQL migrations idempotently (`gbrain apply-migrations`).
- * 2. Ensures scoped Bearer tokens exist under `${GBRAIN_HOME}/tokens/`:
- *    - writer.token (`read,write`) for single-writer `xmuse-memory-gbrain` plugin
- *    - reader.token (`read`) for read-only `xmuse-web` recall panel
+ * 1. Applies PostgreSQL migrations idempotently (`gbrain apply-migrations --yes --non-interactive`)
+ *    and fails fast if migrations do not succeed.
+ * 2. Ensures scoped Bearer tokens exist in physically separated directories:
+ *    - writer.token (`read,write`) mounted ONLY into `xmuse-core`
+ *    - reader.token (`read`) mounted ONLY into `xmuse-web`
  * 3. Launches `gbrain serve --http --bind 0.0.0.0 --port 3131` and forwards signals.
  */
 
@@ -30,6 +31,15 @@ export function writeFileAtomic(targetPath, content, mode = 0o644) {
   writeFileSync(tmpPath, content, { encoding: "utf-8", mode });
   chmodSync(tmpPath, mode);
   renameSync(tmpPath, targetPath);
+}
+
+export function runBootstrapMigrations(runner) {
+  const mig = runner(["apply-migrations", "--yes", "--non-interactive"]);
+  if (mig.status !== 0) {
+    const detail = (mig.stderr || mig.stdout || "").trim();
+    throw new Error(`GBrain apply-migrations failed (exit ${mig.status}): ${detail}`);
+  }
+  return mig;
 }
 
 export function ensureScopedToken({
@@ -58,7 +68,6 @@ export function ensureScopedToken({
   if (!token) {
     throw new Error(`Unable to parse minted GBrain token from output for '${tokenName}'`);
   }
-  // Readable by sibling containers mounting /data/gbrain:ro on the single-user host.
   writeFileAtomic(tokenPath, `${token}\n`, 0o644);
   return { status: "minted", path: tokenPath };
 }
@@ -73,28 +82,29 @@ function runGbrainCliSync(cliArgs) {
 
 function main() {
   const gbrainHome = process.env.GBRAIN_HOME || "/data/gbrain";
-  const tokensDir = path.join(gbrainHome, "tokens");
-  mkdirSync(tokensDir, { recursive: true });
+  const writerTokenPath =
+    process.env.XMUSE_WRITER_TOKEN_PATH || path.join(gbrainHome, "tokens", "writer.token");
+  const readerTokenPath =
+    process.env.XMUSE_READER_TOKEN_PATH || path.join(gbrainHome, "tokens", "reader.token");
 
-  const mig = runGbrainCliSync(["apply-migrations"]);
-  if (mig.status !== 0) {
-    process.stderr.write(
-      `[xmuse-gbrain] apply-migrations exited ${mig.status}: ${(mig.stderr || mig.stdout || "").trim()}\n`,
-    );
+  try {
+    runBootstrapMigrations(runGbrainCliSync);
+    ensureScopedToken({
+      runner: runGbrainCliSync,
+      tokenPath: writerTokenPath,
+      tokenName: "xmuse-memory-gbrain",
+      scopes: "read,write",
+    });
+    ensureScopedToken({
+      runner: runGbrainCliSync,
+      tokenPath: readerTokenPath,
+      tokenName: "xmuse-web-readonly",
+      scopes: "read",
+    });
+  } catch (err) {
+    process.stderr.write(`[xmuse-gbrain] bootstrap failed: ${err.message}\n`);
+    process.exit(1);
   }
-
-  ensureScopedToken({
-    runner: runGbrainCliSync,
-    tokenPath: path.join(tokensDir, "writer.token"),
-    tokenName: "xmuse-memory-gbrain",
-    scopes: "read,write",
-  });
-  ensureScopedToken({
-    runner: runGbrainCliSync,
-    tokenPath: path.join(tokensDir, "reader.token"),
-    tokenName: "xmuse-web-readonly",
-    scopes: "read",
-  });
 
   const port = process.env.GBRAIN_HTTP_PORT || "3131";
   const bind = process.env.GBRAIN_HTTP_BIND || "0.0.0.0";

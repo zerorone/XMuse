@@ -3,8 +3,36 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ensureScopedToken, extractMintedToken } from "../../docker/gbrain/bootstrap.mjs";
-import { parseStructuredOutput, runMaintenanceCycle } from "../../docker/gbrain/maintenance.mjs";
+import {
+  ensureScopedToken,
+  extractMintedToken,
+  runBootstrapMigrations,
+} from "../../docker/gbrain/bootstrap.mjs";
+import {
+  checkMaintenanceHealth,
+  parseStructuredOutput,
+  runMaintenanceCycle,
+  writeAtomicJson,
+} from "../../docker/gbrain/maintenance.mjs";
+
+test("runBootstrapMigrations passes --yes --non-interactive and fails fast on non-zero exit", () => {
+  const seen = [];
+  runBootstrapMigrations((args) => {
+    seen.push(args);
+    return { status: 0, stdout: "ok", stderr: "" };
+  });
+  assert.deepEqual(seen, [["apply-migrations", "--yes", "--non-interactive"]]);
+
+  assert.throws(
+    () =>
+      runBootstrapMigrations(() => ({
+        status: 3,
+        stdout: "",
+        stderr: "confirmation_required",
+      })),
+    /exit 3/,
+  );
+});
 
 test("extractMintedToken parses indented token from gbrain auth create stdout", () => {
   const sample = [
@@ -56,7 +84,6 @@ test("ensureScopedToken revokes and recreates when DB already has token name", (
       ],
     );
 
-    // Second invocation reuses existing token file without calling runner again.
     const second = ensureScopedToken({
       runner: () => {
         throw new Error("should not run when token file already exists");
@@ -71,8 +98,10 @@ test("ensureScopedToken revokes and recreates when DB already has token name", (
   }
 });
 
-test("runMaintenanceCycle executes doctor --alert and sweep --once and writes structured JSON", () => {
+test("runMaintenanceCycle and checkMaintenanceHealth validate ok, alert, and staleness", () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "xmuse-gb-maint-"));
+  const fixedNow = "2026-12-25T09:30:00.000Z";
+  const fixedNowMs = Date.parse(fixedNow);
   try {
     const seen = [];
     const runner = (args) => {
@@ -94,11 +123,7 @@ test("runMaintenanceCycle executes doctor --alert and sweep --once and writes st
       return { status: 1, stdout: "", stderr: "unexpected" };
     };
 
-    const result = runMaintenanceCycle({
-      dataDir: tmpDir,
-      runner,
-      now: () => "2026-12-25T09:30:00.000Z",
-    });
+    const result = runMaintenanceCycle({ statusDir: tmpDir, runner, now: () => fixedNow });
     assert.equal(result.doctor.ok, true);
     assert.equal(result.sweep.ok, true);
     assert.deepEqual(seen, [
@@ -106,12 +131,35 @@ test("runMaintenanceCycle executes doctor --alert and sweep --once and writes st
       ["sweep", "--once", "--json"],
     ]);
 
-    const doctorFile = JSON.parse(readFileSync(path.join(tmpDir, "maintenance-doctor-latest.json"), "utf-8"));
-    const sweepFile = JSON.parse(readFileSync(path.join(tmpDir, "maintenance-sweep-latest.json"), "utf-8"));
-    assert.equal(doctorFile.task, "doctor");
-    assert.equal(doctorFile.alert.level, "none");
-    assert.equal(sweepFile.task, "sweep");
-    assert.equal(sweepFile.processed, 5);
+    assert.equal(checkMaintenanceHealth({ statusDir: tmpDir, nowMs: fixedNowMs + 60_000 }).ok, true);
+
+    // Stale sweep report must fail healthcheck.
+    assert.equal(
+      checkMaintenanceHealth({ statusDir: tmpDir, sweepIntervalS: 60, nowMs: fixedNowMs + 900_000 }).ok,
+      false,
+    );
+
+    // Failed sweep must fail healthcheck even if file is non-empty.
+    writeAtomicJson(path.join(tmpDir, "maintenance-sweep-latest.json"), {
+      ok: false,
+      exit_code: 1,
+      updated_at: fixedNow,
+    });
+    assert.equal(checkMaintenanceHealth({ statusDir: tmpDir, nowMs: fixedNowMs + 1000 }).ok, false);
+
+    // Active doctor alert must fail healthcheck.
+    writeAtomicJson(path.join(tmpDir, "maintenance-sweep-latest.json"), {
+      ok: true,
+      exit_code: 0,
+      updated_at: fixedNow,
+    });
+    writeAtomicJson(path.join(tmpDir, "maintenance-doctor-latest.json"), {
+      ok: true,
+      exit_code: 0,
+      alert: { level: "warning" },
+      updated_at: fixedNow,
+    });
+    assert.equal(checkMaintenanceHealth({ statusDir: tmpDir, nowMs: fixedNowMs + 1000 }).ok, false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
