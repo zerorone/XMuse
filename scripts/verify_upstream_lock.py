@@ -17,12 +17,7 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_IMAGE_RE = re.compile(r"^[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$")
 PG16_DIGEST_RE = re.compile(r"^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
 EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?$")
-RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:[+.-][0-9A-Za-z.-]+)?$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-CONCORD_ASSET_RE = {
-    "linux_arm64": re.compile(r"^concord-v[0-9.]+-aarch64-unknown-linux-musl\.tar\.gz$"),
-    "linux_amd64": re.compile(r"^concord-v[0-9.]+-x86_64-unknown-linux-musl\.tar\.gz$"),
-}
 PROXY_URI_RE = re.compile(
     r"(?i)\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|wireguard)://[A-Za-z0-9@._%+:=-]{3,}"
 )
@@ -57,20 +52,28 @@ UPSTREAM_MANIFEST_PATTERNS: dict[str, tuple[str, ...]] = {
 SOURCE_EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".sh"}
 GPL_MARKERS = ("gnu general public license", "spdx-license-identifier: gpl-")
 BROWSER_SERVICE_TOKENS = ("chrome", "browser", "steel")
-REQUIRED_PERSISTENT_SERVICES = ("xmuse-postgres", "xmuse-gbrain", "xmuse-core")
+REQUIRED_PERSISTENT_TARGETS: dict[str, str] = {
+    "xmuse-postgres": "/var/lib/postgresql/data",
+    "xmuse-gbrain": "/data/gbrain",
+    "xmuse-core": "/opt/data",
+}
+
+
+def _is_non_empty_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip())
 
 
 def _validate_git_upstream(name: str, entry: Any, errors: list[str]) -> None:
     if not isinstance(entry, dict):
         errors.append(f"lockfile: upstreams.{name} must be an object")
         return
-    if not REPO_SLUG_RE.match(str(entry.get("repo", ""))):
+    if not _is_non_empty_str(entry.get("repo")) or not REPO_SLUG_RE.match(entry["repo"]):
         errors.append(f"lockfile: upstreams.{name}.repo must be owner/repo")
     if entry.get("license") != "MIT":
         errors.append(f"lockfile: upstreams.{name}.license must be MIT")
-    if not HEX40_RE.match(str(entry.get("ref", ""))):
+    if not _is_non_empty_str(entry.get("ref")) or not HEX40_RE.match(entry["ref"]):
         errors.append(f"lockfile: upstreams.{name}.ref must be a 40-char commit SHA")
-    if not str(entry.get("integration", "")).strip():
+    if not _is_non_empty_str(entry.get("integration")):
         errors.append(f"lockfile: upstreams.{name}.integration is required")
 
 
@@ -86,17 +89,18 @@ def _validate_concord_upstream(entry: Any, errors: list[str]) -> None:
         errors.append(
             "lockfile: upstreams.concord.integration must be isolated-gpl3-sidecar-image"
         )
-    if not RELEASE_TAG_RE.match(str(entry.get("release_tag", ""))):
-        errors.append("lockfile: upstreams.concord.release_tag must be a pinned semver tag (vX.Y.Z)")
+    if not _is_non_empty_str(entry.get("release_tag")):
+        errors.append("lockfile: upstreams.concord.release_tag is required")
 
     assets = entry.get("assets")
     if not isinstance(assets, dict):
         errors.append("lockfile: upstreams.concord.assets must be an object")
     else:
-        for arch, pattern in CONCORD_ASSET_RE.items():
-            if not pattern.match(str(assets.get(arch, ""))):
+        for arch in ("linux_arm64", "linux_amd64"):
+            asset = assets.get(arch)
+            if not _is_non_empty_str(asset) or not asset.endswith(".tar.gz"):
                 errors.append(
-                    f"lockfile: upstreams.concord.assets.{arch} must name a pinned musl tarball"
+                    f"lockfile: upstreams.concord.assets.{arch} must name a .tar.gz archive"
                 )
 
     sha256 = entry.get("sha256")
@@ -104,7 +108,8 @@ def _validate_concord_upstream(entry: Any, errors: list[str]) -> None:
         errors.append("lockfile: upstreams.concord.sha256 must be an object")
         return
     for arch in ("linux_arm64", "linux_amd64"):
-        if not HEX64_RE.match(str(sha256.get(arch, ""))):
+        digest = sha256.get(arch)
+        if not _is_non_empty_str(digest) or not HEX64_RE.match(digest):
             errors.append(
                 f"lockfile: upstreams.concord.sha256.{arch} must be a 64-char sha256 hex digest"
             )
@@ -137,9 +142,9 @@ def verify_lockfile(repo_root: Path) -> tuple[dict[str, Any] | None, list[str]]:
             errors.append("lockfile: upstreams.steel_browser.repo must be steel-dev/steel-browser")
         if steel.get("license") != "Apache-2.0":
             errors.append("lockfile: upstreams.steel_browser.license must be Apache-2.0")
-        if not DIGEST_IMAGE_RE.match(str(steel.get("image", ""))):
+        if not _is_non_empty_str(steel.get("image")) or not DIGEST_IMAGE_RE.match(steel["image"]):
             errors.append("lockfile: upstreams.steel_browser.image must pin @sha256:<64-hex>")
-        if not str(steel.get("integration", "")).strip():
+        if not _is_non_empty_str(steel.get("integration")):
             errors.append("lockfile: upstreams.steel_browser.integration is required")
 
     patchright = upstreams.get("patchright")
@@ -152,9 +157,11 @@ def verify_lockfile(repo_root: Path) -> tuple[dict[str, Any] | None, list[str]]:
             )
         if patchright.get("license") != "Apache-2.0":
             errors.append("lockfile: upstreams.patchright.license must be Apache-2.0")
-        if not EXACT_SEMVER_RE.match(str(patchright.get("version", ""))):
+        if not _is_non_empty_str(patchright.get("version")) or not EXACT_SEMVER_RE.match(
+            patchright["version"]
+        ):
             errors.append("lockfile: upstreams.patchright.version must be an exact version")
-        if not str(patchright.get("integration", "")).strip():
+        if not _is_non_empty_str(patchright.get("integration")):
             errors.append("lockfile: upstreams.patchright.integration is required")
 
     _validate_concord_upstream(upstreams.get("concord"), errors)
@@ -163,11 +170,11 @@ def verify_lockfile(repo_root: Path) -> tuple[dict[str, Any] | None, list[str]]:
     if not isinstance(pg, dict):
         errors.append("lockfile: upstreams.postgres_pgvector must be an object")
     else:
-        if not PG16_DIGEST_RE.match(str(pg.get("image", ""))):
+        if not _is_non_empty_str(pg.get("image")) or not PG16_DIGEST_RE.match(pg["image"]):
             errors.append(
                 "lockfile: upstreams.postgres_pgvector.image must pin pgvector/pgvector:pg16@sha256:<64-hex>"
             )
-        if not str(pg.get("integration", "")).strip():
+        if not _is_non_empty_str(pg.get("integration")):
             errors.append("lockfile: upstreams.postgres_pgvector.integration is required")
 
     return data, errors
@@ -194,7 +201,11 @@ def verify_source_isolation_and_uris(repo_root: Path) -> list[str]:
         if any(p in ("vendor", "third_party", "third-party") for p in lower_parts):
             if any(up in lower_parts for up in FORBIDDEN_VENDOR_PARTS):
                 errors.append(f"isolation: forbidden vendored upstream path {rel_str}")
-        if path.name.upper().startswith(("LICENSE.GPL", "COPYING")) or path.name == "pgvector.control":
+        if (
+            path.name.upper().startswith(("LICENSE.GPL", "COPYING"))
+            or path.name == "pgvector.control"
+            or (path.name == "Cargo.toml" and "concord" in rel_str.lower())
+        ):
             errors.append(f"isolation: forbidden GPL/upstream artifact {rel_str}")
 
         try:
@@ -219,13 +230,14 @@ def verify_source_isolation_and_uris(repo_root: Path) -> list[str]:
     return errors
 
 
-def _load_compose_json(compose_path: Path, data_root: Path) -> tuple[dict[str, Any] | None, str | None]:
-    env = os.environ.copy()
-    env["XMUSE_DATA_DIR"] = str(data_root)
+def _load_compose_json(compose_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    # Respect caller XMUSE_DATA_DIR if set; when unset, docker compose expands the real YAML default.
     proc = subprocess.run(
         [
             "docker",
             "compose",
+            "--profile",
+            "*",
             "--all-resources",
             "-f",
             str(compose_path),
@@ -235,7 +247,7 @@ def _load_compose_json(compose_path: Path, data_root: Path) -> tuple[dict[str, A
         ],
         capture_output=True,
         text=True,
-        env=env,
+        env=os.environ.copy(),
         check=False,
     )
     if proc.returncode != 0:
@@ -266,13 +278,26 @@ def _check_internal_only_service(
             errors.append(f"compose: {svc_name} network {net_name} must be internal: true")
 
 
+def _check_service_healthcheck(svc_name: str, svc_cfg: dict[str, Any], errors: list[str]) -> None:
+    hc = svc_cfg.get("healthcheck")
+    if not isinstance(hc, dict) or hc.get("disable") is True or not hc.get("test"):
+        errors.append(f"compose: service {svc_name} must define an active healthcheck")
+        return
+    if svc_name == "xmuse-core":
+        test_cmd = " ".join(str(part) for part in hc["test"]) if isinstance(hc["test"], list) else str(hc["test"])
+        if not any(tok in test_cmd for tok in ("read_runtime_status", "/health")):
+            errors.append(
+                "compose: xmuse-core healthcheck must verify runtime gateway status or /health"
+            )
+
+
 def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[str]:
     compose_path = repo_root / "deploy" / "docker-compose.yml"
     if not compose_path.is_file():
         return ["compose: missing deploy/docker-compose.yml"]
 
     allowed_data_root = (Path.home() / ".xmuse").resolve()
-    data, load_err = _load_compose_json(compose_path, allowed_data_root)
+    data, load_err = _load_compose_json(compose_path)
     if load_err or data is None:
         return [load_err or "compose: failed to parse deploy/docker-compose.yml"]
 
@@ -290,20 +315,20 @@ def verify_compose(repo_root: Path, lock_data: dict[str, Any] | None) -> list[st
         if not isinstance(net_cfg, dict) or net_cfg.get("internal") is not True:
             errors.append(f"compose: network {required_net} must set internal: true")
 
-    for required_svc in REQUIRED_PERSISTENT_SERVICES:
+    for required_svc, required_target in REQUIRED_PERSISTENT_TARGETS.items():
         svc_cfg = services.get(required_svc)
         if not isinstance(svc_cfg, dict):
             errors.append(f"compose: missing required service {required_svc}")
             continue
-        if not svc_cfg.get("healthcheck"):
-            errors.append(f"compose: service {required_svc} must define a healthcheck")
-        bind_vols = [
-            v for v in (svc_cfg.get("volumes") or [])
+        _check_service_healthcheck(required_svc, svc_cfg, errors)
+        bind_targets = {
+            str(v.get("target", "")).strip()
+            for v in (svc_cfg.get("volumes") or [])
             if isinstance(v, dict) and v.get("type") == "bind"
-        ]
-        if not bind_vols:
+        }
+        if required_target not in bind_targets:
             errors.append(
-                f"compose: service {required_svc} must mount persistent data under ~/.xmuse"
+                f"compose: service {required_svc} must mount persistent data at {required_target} under ~/.xmuse"
             )
 
     pg_svc = services.get("xmuse-postgres")

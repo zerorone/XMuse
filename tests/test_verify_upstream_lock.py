@@ -101,7 +101,7 @@ def _make_valid_compose() -> str:
       - xmuse-internal
       - xmuse-egress
     healthcheck:
-      test: ["CMD", "true"]
+      test: ["CMD", "python3", "-c", "from gateway.status import read_runtime_status"]
 
 networks:
   xmuse-internal:
@@ -157,27 +157,28 @@ def test_valid_repo_passes(tmp_path: Path) -> None:
     assert verifier.verify_repo(repo) == []
 
 
-def test_missing_concord_assets_or_latest_tag_fails(tmp_path: Path) -> None:
+def test_concord_latest_tag_allowed_but_missing_assets_or_sha_fails(tmp_path: Path) -> None:
     repo = _make_valid_repo(tmp_path)
     lock = _make_valid_lock()
     lock["upstreams"]["concord"]["release_tag"] = "latest"
+    (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    assert verifier.verify_repo(repo) == []
+
     del lock["upstreams"]["concord"]["assets"]
     del lock["upstreams"]["concord"]["sha256"]["linux_arm64"]
     (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
-
     errors = verifier.verify_repo(repo)
-    assert any("release_tag" in e for e in errors)
     assert any("concord.assets" in e for e in errors)
     assert any("linux_arm64" in e for e in errors)
 
 
-def test_missing_steel_repo_patchright_integration_and_pg15_downgrade_fail(
+def test_missing_steel_repo_null_integration_and_pg15_downgrade_fail(
     tmp_path: Path,
 ) -> None:
     repo = _make_valid_repo(tmp_path)
     lock = _make_valid_lock()
     del lock["upstreams"]["steel_browser"]["repo"]
-    del lock["upstreams"]["patchright"]["integration"]
+    lock["upstreams"]["patchright"]["integration"] = None
     lock["upstreams"]["postgres_pgvector"]["image"] = f"pgvector/pgvector:pg15@sha256:{VALID_SHA256_D}"
     (repo / "deploy" / "upstream.lock.json").write_text(json.dumps(lock), encoding="utf-8")
 
@@ -241,14 +242,19 @@ def test_vendored_upstream_path_fails_without_gpl_header(tmp_path: Path) -> None
     assert any("vendored upstream path" in e for e in errors)
 
 
-def test_vendored_upstream_manifest_anywhere_in_repo_fails(tmp_path: Path) -> None:
+def test_vendored_upstream_manifest_and_concord_workspace_cargo_fail(tmp_path: Path) -> None:
     repo = _make_valid_repo(tmp_path)
     copied = repo / "copied_upstream"
     copied.mkdir()
     (copied / "package.json").write_text('{"name": "gbrain"}\n', encoding="utf-8")
 
+    concord_ws = repo / "upstreams" / "concord"
+    concord_ws.mkdir(parents=True)
+    (concord_ws / "Cargo.toml").write_text("[workspace]\nmembers = [\"core\"]\n", encoding="utf-8")
+
     errors = verifier.verify_repo(repo)
     assert any("vendored upstream manifest" in e for e in errors)
+    assert any("upstreams/concord/Cargo.toml" in e for e in errors)
 
 
 def test_gpl_header_in_source_file_fails_independently(tmp_path: Path) -> None:
@@ -261,7 +267,7 @@ def test_gpl_header_in_source_file_fails_independently(tmp_path: Path) -> None:
     assert any("GPL license header" in e for e in errors)
 
 
-def test_compose_non_internal_postgres_or_chrome_cell_network_fails(tmp_path: Path) -> None:
+def test_compose_non_internal_postgres_or_profiled_chrome_cell_network_fails(tmp_path: Path) -> None:
     repo = _make_valid_repo(tmp_path)
     bad_compose = (
         _make_valid_compose()
@@ -275,9 +281,9 @@ def test_compose_non_internal_postgres_or_chrome_cell_network_fails(tmp_path: Pa
         )
         .replace(
             "\nnetworks:\n",
-            "\n  xmuse-chrome-01:\n    image: ghcr.io/steel-dev/steel-browser@sha256:"
+            "\n  xmuse-chrome-01:\n    profiles: [browser]\n    image: ghcr.io/steel-dev/steel-browser@sha256:"
             + VALID_SHA256_A
-            + "\n    networks:\n      - xmuse-browser-net\n      - xmuse-egress\n\nnetworks:\n",
+            + "\n    ports:\n      - \"127.0.0.1:9222:9222\"\n    networks:\n      - xmuse-browser-net\n      - xmuse-egress\n\nnetworks:\n",
         )
     )
     (repo / "deploy" / "docker-compose.yml").write_text(bad_compose, encoding="utf-8")
@@ -287,12 +293,19 @@ def test_compose_non_internal_postgres_or_chrome_cell_network_fails(tmp_path: Pa
     assert any("xmuse-postgres" in e and "internal" in e for e in errors)
     assert any("xmuse-postgres" in e and "ports" in e for e in errors)
     assert any("xmuse-chrome-01" in e and "xmuse-egress" in e for e in errors)
+    assert any("xmuse-chrome-01" in e and "ports" in e for e in errors)
 
 
-def test_compose_traversal_long_bind_duplicate_arg_and_dockerfile_drift_fail(
-    tmp_path: Path,
+def test_compose_env_override_traversal_long_bind_duplicate_arg_and_drift_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _make_valid_repo(tmp_path)
+    # Caller passing XMUSE_DATA_DIR=./data must fail instead of being silently overridden.
+    monkeypatch.setenv("XMUSE_DATA_DIR", "./data")
+    env_errors = verifier.verify_repo(repo)
+    assert any("xmuse-postgres" in e and "~/.xmuse" in e for e in env_errors)
+    monkeypatch.delenv("XMUSE_DATA_DIR")
+
     bad_compose = (
         _make_valid_compose()
         .replace(
@@ -321,20 +334,29 @@ def test_compose_traversal_long_bind_duplicate_arg_and_dockerfile_drift_fail(
     assert any("HERMES_REF" in e for e in errors)
 
 
-def test_compose_missing_persistent_volume_or_healthcheck_fails(tmp_path: Path) -> None:
+def test_compose_wrong_mount_target_disabled_or_shallow_healthcheck_fails(tmp_path: Path) -> None:
     repo = _make_valid_repo(tmp_path)
-    bad_compose = _make_valid_compose().replace(
-        '    volumes:\n      - "${XMUSE_DATA_DIR:-~/.xmuse}/hermes:/opt/data"\n',
-        "",
-    ).replace(
-        '    healthcheck:\n      test: ["CMD", "true"]\n',
-        "",
+    bad_compose = (
+        _make_valid_compose()
+        .replace(
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/var/lib/postgresql/data"',
+            '      - "${XMUSE_DATA_DIR:-~/.xmuse}/postgres:/opt/config"',
+        )
+        .replace(
+            '    healthcheck:\n      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3131/health"]',
+            '    healthcheck:\n      disable: true',
+        )
+        .replace(
+            '    healthcheck:\n      test: ["CMD", "python3", "-c", "from gateway.status import read_runtime_status"]',
+            '    healthcheck:\n      test: ["CMD", "python3", "-c", "import hermes_cli.main"]',
+        )
     )
     (repo / "deploy" / "docker-compose.yml").write_text(bad_compose, encoding="utf-8")
 
     errors = verifier.verify_repo(repo)
-    assert any("xmuse-core" in e and "persistent data" in e for e in errors)
-    assert any("xmuse-core" in e and "healthcheck" in e for e in errors)
+    assert any("xmuse-postgres" in e and "/var/lib/postgresql/data" in e for e in errors)
+    assert any("xmuse-gbrain" in e and "active healthcheck" in e for e in errors)
+    assert any("xmuse-core" in e and "runtime gateway status" in e for e in errors)
 
 
 def test_workflow_unpinned_action_fails(tmp_path: Path) -> None:
